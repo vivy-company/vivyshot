@@ -127,11 +127,10 @@ final class CaptureTypeSidebarView: NSView {
     selectionRail.wantsLayer = true
     selectionRail.layer?.cornerRadius = 17
     selectionRail.layer?.cornerCurve = .continuous
-    selectionRail.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.07).cgColor
-    selectionRail.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
     selectionRail.layer?.borderWidth = 1
     selectionRail.translatesAutoresizingMaskIntoConstraints = true
     panelView.addSubview(selectionRail)
+    applySelectionRailColors()
 
     for (index, type) in CaptureContentType.allCases.enumerated() {
       let button = CaptureTypeSidebarButton(
@@ -166,6 +165,18 @@ final class CaptureTypeSidebarView: NSView {
     super.layout()
     container.frame = bounds
     updateSelectionRail(animated: false)
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    applySelectionRailColors()
+  }
+
+  private func applySelectionRailColors() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      selectionRail.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.07).cgColor
+      selectionRail.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
+    }
   }
 
   func update(selectedType: CaptureContentType, animated: Bool = true) {
@@ -269,11 +280,23 @@ private final class CaptureTypeSidebarButton: NSView {
     return true
   }
 
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    applyDotColor()
+  }
+
+  private func applyDotColor() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      dotView.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+    }
+  }
+
   private func updateAppearance() {
     let config = NSImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
     iconView.image = NSImage(systemSymbolName: type.symbolName, accessibilityDescription: toolTip)?
       .withSymbolConfiguration(config)
     iconView.contentTintColor = isSelected ? .controlAccentColor : NSColor.labelColor.withAlphaComponent(0.82)
     dotView.isHidden = !isSelected
+    applyDotColor()
   }
 }

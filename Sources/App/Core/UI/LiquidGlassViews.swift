@@ -26,6 +26,8 @@ final class FloatingGlassContainerView: NSView {
 
   private let shellView: NSView?
   private let fallbackBorderLayer: CAShapeLayer?
+  private let tintColor: NSColor?
+  private let fallbackStrokeColor: NSColor?
 
   init(
     contentView: NSView,
@@ -44,6 +46,8 @@ final class FloatingGlassContainerView: NSView {
     self.isCapsule = isCapsule
     self.cornerRadius = cornerRadius
     self.usesExternalSurface = usesExternalSurface
+    self.tintColor = tintColor
+    self.fallbackStrokeColor = fallbackStrokeColor
 
     if usesExternalSurface {
       shellView = nil
@@ -144,6 +148,26 @@ final class FloatingGlassContainerView: NSView {
     }
 
     contentView.frame = bounds.insetBy(dx: horizontalPadding, dy: verticalPadding)
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    applyFallbackColors()
+  }
+
+  private func applyFallbackColors() {
+    guard let shellView else { return }
+    if #available(macOS 26.0, *), shellView is NSGlassEffectView {
+      return
+    }
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      if let tintColor {
+        shellView.layer?.backgroundColor = tintColor.cgColor
+      }
+      if let fallbackStrokeColor {
+        fallbackBorderLayer?.strokeColor = fallbackStrokeColor.cgColor
+      }
+    }
   }
 }
 
@@ -701,12 +725,12 @@ final class ToolbarSeparatorView: NSView {
     self.heightValue = height
     super.init(frame: CGRect(x: 0, y: 0, width: 1, height: height))
     wantsLayer = true
-    layer?.backgroundColor = color.cgColor
     translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
       widthAnchor.constraint(equalToConstant: 1),
       heightAnchor.constraint(equalToConstant: height),
     ])
+    applyColor()
   }
 
   @available(*, unavailable)
@@ -718,9 +742,20 @@ final class ToolbarSeparatorView: NSView {
     NSSize(width: 1, height: heightValue)
   }
 
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    applyColor()
+  }
+
   override func updateLayer() {
     super.updateLayer()
-    layer?.backgroundColor = fillColor.cgColor
+    applyColor()
+  }
+
+  private func applyColor() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer?.backgroundColor = fillColor.cgColor
+    }
   }
 }
 
@@ -776,7 +811,7 @@ final class AppKitCardView: NSView {
   init(
     cornerRadius: CGFloat = 10,
     borderWidth: CGFloat = 0.5,
-    fillColor: @escaping () -> NSColor = { NSColor.controlBackgroundColor },
+    fillColor: @escaping () -> NSColor = { NSColor.quaternarySystemFill },
     borderColor: @escaping () -> NSColor = { NSColor.separatorColor }
   ) {
     self.cornerRadiusValue = cornerRadius

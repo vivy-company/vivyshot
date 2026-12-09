@@ -18,6 +18,7 @@ final class AboutLinkRowView: NSView {
     translatesAutoresizingMaskIntoConstraints = false
     wantsLayer = true
     layer?.cornerRadius = 6
+    layer?.cornerCurve = .continuous
 
     let row = NSStackView()
     row.orientation = .horizontal
@@ -107,16 +108,29 @@ final class AboutLinkRowView: NSView {
     super.updateTrackingAreas()
   }
 
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    applyHoverAppearance()
+  }
+
   override func mouseEntered(with event: NSEvent) {
     super.mouseEntered(with: event)
     isHovered = true
-    layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.04).cgColor
+    applyHoverAppearance()
   }
 
   override func mouseExited(with event: NSEvent) {
     super.mouseExited(with: event)
     isHovered = false
-    layer?.backgroundColor = NSColor.clear.cgColor
+    applyHoverAppearance()
+  }
+
+  private func applyHoverAppearance() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer?.backgroundColor = isHovered
+        ? NSColor.labelColor.withAlphaComponent(0.04).cgColor
+        : NSColor.clear.cgColor
+    }
   }
 
   override func mouseUp(with event: NSEvent) {

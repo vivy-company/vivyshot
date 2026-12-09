@@ -44,8 +44,6 @@ final class PostRecordingExportSheetViewController: NSViewController {
 
   override func loadView() {
     let rootView = NSView(frame: CGRect(origin: .zero, size: contentSize))
-    rootView.wantsLayer = true
-    rootView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
     view = rootView
 
     configurePopups()

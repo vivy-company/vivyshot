@@ -207,6 +207,7 @@ final class CaptureAnnotationToolbarView: DraggableToolbarView {
 
 @MainActor
 final class CircularToolbarActionButton: NSView {
+  private let accentColor: NSColor
   private let isDisabled: Bool
   private let onAction: () -> Void
   private let imageView = NSImageView()
@@ -220,6 +221,7 @@ final class CircularToolbarActionButton: NSView {
     isDisabled: Bool = false,
     action: @escaping () -> Void
   ) {
+    self.accentColor = accentColor
     self.isDisabled = isDisabled
     self.onAction = action
     super.init(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
@@ -227,7 +229,7 @@ final class CircularToolbarActionButton: NSView {
     wantsLayer = true
     layer?.cornerRadius = 15
     layer?.borderWidth = 1
-    layer?.borderColor = accentColor.withAlphaComponent(0.42).cgColor
+    applyBorderColor()
     toolTip = help
     alphaValue = isDisabled ? 0.6 : 1.0
 
@@ -257,6 +259,17 @@ final class CircularToolbarActionButton: NSView {
   }
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    applyBorderColor()
+  }
+
+  private func applyBorderColor() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer?.borderColor = accentColor.withAlphaComponent(0.42).cgColor
+    }
+  }
 
   override func layout() {
     super.layout()

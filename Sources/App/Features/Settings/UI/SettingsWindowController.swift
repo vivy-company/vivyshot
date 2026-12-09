@@ -12,7 +12,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
   private let presentPaywall: () -> Void
   private let previewActions: SettingsPreviewActions
 
-  private let tabViewController = NSTabViewController()
+  private let tabViewController = SettingsTabViewController()
   private var videoTabController: SettingsVideoTabViewController?
   private var reviewerModeSheetController: ReviewerModeSheetController?
   private var languageCancellable: AnyCancellable?
@@ -91,6 +91,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
   private func configureTabs() {
     tabViewController.tabStyle = .toolbar
     tabViewController.transitionOptions = []
+    tabViewController.onSelectTab = { [weak self] _ in
+      self?.updateWindowTitleForSelectedTab()
+    }
 
     let generalTab = SettingsGeneralTabViewController(
       settings: settings,
@@ -168,11 +171,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     for (index, def) in tabDefinitions.enumerated() where tabViewController.tabViewItems.indices.contains(index) {
       let title = localizer.string(def.titleKey)
       let item = tabViewController.tabViewItems[index]
+      def.viewController.title = title
       item.label = title
       item.image = NSImage(systemSymbolName: def.symbolName, accessibilityDescription: title)
     }
-    if let selectedIndex = Optional(tabViewController.selectedTabViewItemIndex),
-       tabDefinitions.indices.contains(selectedIndex) {
+    updateWindowTitleForSelectedTab()
+  }
+
+  private func updateWindowTitleForSelectedTab() {
+    let selectedIndex = tabViewController.selectedTabViewItemIndex
+    if tabDefinitions.indices.contains(selectedIndex) {
       window?.title = localizer.string(tabDefinitions[selectedIndex].titleKey)
     }
   }
@@ -182,5 +190,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     let sheet = ReviewerModeSheetController(storeManager: storeManager, localizer: localizer)
     reviewerModeSheetController = sheet
     sheet.presentSheet(for: window)
+  }
+}
+
+@MainActor
+private final class SettingsTabViewController: NSTabViewController {
+  var onSelectTab: ((Int) -> Void)?
+
+  override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+    super.tabView(tabView, didSelect: tabViewItem)
+    onSelectTab?(selectedTabViewItemIndex)
   }
 }

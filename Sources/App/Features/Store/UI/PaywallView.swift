@@ -34,8 +34,6 @@ final class PaywallViewController: NSViewController {
 
   override func loadView() {
     let rootView = NSView(frame: CGRect(x: 0, y: 0, width: sheetWidth, height: sheetHeight))
-    rootView.wantsLayer = true
-    rootView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
     view = rootView
 
     contentStack.orientation = .vertical
@@ -50,8 +48,6 @@ final class PaywallViewController: NSViewController {
     rootView.addSubview(scrollView)
 
     footerContainer.translatesAutoresizingMaskIntoConstraints = false
-    footerContainer.wantsLayer = true
-    footerContainer.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
     rootView.addSubview(footerContainer)
 
     NSLayoutConstraint.activate([

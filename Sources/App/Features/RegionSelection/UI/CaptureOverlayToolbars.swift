@@ -74,15 +74,9 @@ final class CaptureModeButtonsView: NSView {
     selectionCircle.wantsLayer = true
     selectionCircle.layer?.cornerRadius = itemSize * 0.5
     selectionCircle.layer?.borderWidth = 1
-    if #available(macOS 26.0, *) {
-      selectionCircle.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.07).cgColor
-      selectionCircle.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
-    } else {
-      selectionCircle.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
-      selectionCircle.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
-    }
     selectionCircle.translatesAutoresizingMaskIntoConstraints = true
     addSubview(selectionCircle)
+    applySelectionCircleColors()
 
     for (index, mode) in CaptureMode.allCases.enumerated() {
       let button = HoverTooltipCircleModeButton(
@@ -120,6 +114,23 @@ final class CaptureModeButtonsView: NSView {
   }
 
   override var wantsDefaultClipping: Bool { false }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    applySelectionCircleColors()
+  }
+
+  private func applySelectionCircleColors() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      if #available(macOS 26.0, *) {
+        selectionCircle.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.07).cgColor
+        selectionCircle.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
+      } else {
+        selectionCircle.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        selectionCircle.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
+      }
+    }
+  }
 
   private func updateSelection(animated: Bool) {
     let selectedMode = modeSelectionState.selectedMode
