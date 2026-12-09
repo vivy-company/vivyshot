@@ -1,28 +1,61 @@
-import SwiftUI
+import AppKit
+import Combine
 
-struct UITestHarnessView: View {
-  @ObservedObject var statusController: StatusItemController
+@MainActor
+final class UITestHarnessView: NSView {
+  private let statusController: StatusItemController
+  private let stateLabel = NSTextField(labelWithString: "idle")
+  private let actionButton: ClosureButton
+  private var cancellable: AnyCancellable?
 
-  private var recordingStateText: String {
-    statusController.isRecordingActive ? "recording" : "idle"
+  init(statusController: StatusItemController) {
+    self.statusController = statusController
+    self.actionButton = ClosureButton(title: "Capture Region") { [weak statusController] in
+      statusController?.captureOrStopPressed()
+    }
+    super.init(frame: NSRect(x: 0, y: 0, width: 420, height: 220))
+
+    let titleLabel = AppKitUI.makeLabel("VivyShot UI Test Harness", font: .systemFont(ofSize: 13.5, weight: .semibold))
+
+    stateLabel.font = .monospacedSystemFont(ofSize: 14, weight: .semibold)
+    stateLabel.textColor = .labelColor
+    stateLabel.translatesAutoresizingMaskIntoConstraints = false
+    stateLabel.setAccessibilityElement(true)
+    stateLabel.setAccessibilityIdentifier("recordingStateLabel")
+
+    actionButton.setAccessibilityIdentifier("captureStopButton")
+
+    let stack = NSStackView(views: [titleLabel, stateLabel, actionButton])
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 14
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+      stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
+      stack.topAnchor.constraint(equalTo: topAnchor, constant: 20),
+    ])
+
+    updateState(isRecording: statusController.isRecordingActive)
+    cancellable = statusController.$isRecordingActive
+      .receive(on: RunLoop.main)
+      .sink { [weak self] isRecording in
+        self?.updateState(isRecording: isRecording)
+      }
   }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      Text("VivyShot UI Test Harness")
-        .font(.headline)
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
 
-      Text(recordingStateText)
-        .font(.system(size: 14, weight: .semibold, design: .monospaced))
-        .accessibilityLabel(recordingStateText)
-        .accessibilityValue(recordingStateText)
-        .accessibilityIdentifier("recordingStateLabel")
-
-      Button(statusController.isRecordingActive ? "Stop Recording" : "Capture Region") {
-        statusController.captureOrStopPressed()
-      }
-      .accessibilityIdentifier("captureStopButton")
-    }
-    .padding(20)
+  private func updateState(isRecording: Bool) {
+    let text = isRecording ? "recording" : "idle"
+    stateLabel.stringValue = text
+    stateLabel.setAccessibilityLabel(text)
+    stateLabel.setAccessibilityValue(text)
+    actionButton.title = isRecording ? "Stop Recording" : "Capture Region"
   }
 }

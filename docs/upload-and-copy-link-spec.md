@@ -826,7 +826,7 @@ account: upload-profile:<profileID>:<credentialID>
 
 ### 9.6 UI API Draft
 
-The UI layer should be thin SwiftUI/AppKit presentation over domain/application APIs.
+The UI layer should be thin AppKit presentation over domain/application APIs.
 
 ```swift
 @MainActor

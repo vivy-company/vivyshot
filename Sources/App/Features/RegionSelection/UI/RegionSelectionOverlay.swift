@@ -3,7 +3,6 @@ import Carbon
 import Combine
 import CoreGraphics
 import Foundation
-import SwiftUI
 
 /// Main interactive overlay view for selecting, annotating, saving, recording, and stitching captures.
 @MainActor
@@ -45,21 +44,19 @@ final class RegionSelectionView: NSView {
   let webcamPlacementView = CaptureOverlayPlacementView(kind: .webcam)
   let keystrokePlacementView = CaptureOverlayPlacementView(kind: .keystroke)
   let captureModeSelectionState = CaptureModeSelectionState()
-  let toolbarRefresh = RegionSelectionToolbarRefresh()
-  lazy var toolbarHost = RegionSelectionGlassHostingView(
-    rootView: RegionSelectionToolbarHost(refresh: toolbarRefresh) { [weak self] glassNamespace in
-      guard let self else {
-        return AnyView(EmptyView())
-      }
-      return self.makeToolbarView(glassNamespace: glassNamespace)
-    },
+  let toolbarContentHost = RegionSelectionToolbarHostView()
+  lazy var toolbarHost = RegionSelectionGlassContainerView(
+    contentView: toolbarContentHost,
     cornerRadius: 28
   )
-  lazy var selectingHintHost = RegionSelectionGlassHostingView(
-    rootView: CaptureHintGlassCard(selectedType: selectedCaptureType, usesExternalGlassSurface: true),
+  lazy var selectingHintHost = RegionSelectionGlassContainerView(
+    contentView: CaptureHintGlassCardView(selectedType: selectedCaptureType, usesExternalGlassSurface: true),
     cornerRadius: 12
   )
-  lazy var captureTypeHost = RegionSelectionGlassHostingView(rootView: makeCaptureTypeSidebar(), cornerRadius: 28)
+  lazy var captureTypeHost = RegionSelectionGlassContainerView(
+    contentView: makeCaptureTypeSidebar(),
+    cornerRadius: 28
+  )
   var glassChromeRevealTask: Task<Void, Never>?
   var glassBackdropRefreshScheduled = false
   var glassChromeReadyForBackdrop = false

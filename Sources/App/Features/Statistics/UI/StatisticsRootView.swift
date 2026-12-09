@@ -1,403 +1,559 @@
-import SwiftUI
+import AppKit
 
-struct StatisticsRootView: View {
-  @ObservedObject var viewModel: StatisticsViewModel
-  @ObservedObject var storeManager: StoreManager
-  @ObservedObject private var localizer = AppLocalizer.shared
-  let accentColor: Color
-  let presentation: StatisticsView.Presentation
-  let hasFullAccess: Bool
-  let onUpgrade: () -> Void
+@MainActor
+final class StatisticsRootContentView: NSView {
+  let contentStack = NSStackView()
 
-  private var dashboardPresentation: StatisticsDashboardPresentation {
-    StatisticsDashboardPresentation(dashboardData: viewModel.dashboardData)
+  init() {
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+    contentStack.orientation = .vertical
+    contentStack.alignment = .leading
+    contentStack.spacing = 18
+    contentStack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(contentStack)
+
+    NSLayoutConstraint.activate([
+      contentStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+      contentStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+      contentStack.topAnchor.constraint(equalTo: topAnchor),
+      contentStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
   }
 
-  private var hasAnyCaptureData: Bool {
-    dashboardPresentation.hasAnyCaptureData
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
   }
 
-  private var windowSubtitle: String {
-    hasFullAccess
-      ? localized("Local capture totals, streaks, history, and milestones for this Mac.")
-      : localized("Local capture totals and recent activity for this Mac.")
-  }
+  func render(
+    viewModel: StatisticsViewModel,
+    storeManager: StoreManager,
+    localizer: AppLocalizer,
+    accentColor: NSColor,
+    presentation: StatisticsViewController.Presentation,
+    hasFullAccess: Bool,
+    selectedRange: StatisticsGraphRange,
+    selectedDetailRange: StatisticsGraphRange,
+    onSelectRange: @escaping (StatisticsGraphRange) -> Void,
+    onSelectDetailRange: @escaping (StatisticsGraphRange) -> Void,
+    onUpgrade: @escaping () -> Void,
+    onToggleDebugPreview: @escaping () -> Void
+  ) {
+    for subview in contentStack.arrangedSubviews {
+      contentStack.removeArrangedSubview(subview)
+      subview.removeFromSuperview()
+    }
 
-  var body: some View {
-    Form {
-      if presentation == .settings {
-        headerSection
-      }
+    let dashboardPresentation = StatisticsDashboardPresentation(dashboardData: viewModel.dashboardData)
+    let effectiveSelectedRange: StatisticsGraphRange = hasFullAccess ? selectedRange : .sevenDays
+
+    if presentation == .settings {
+      addSection(makeHeaderSection(
+        viewModel: viewModel,
+        storeManager: storeManager,
+        localizer: localizer,
+        accentColor: accentColor,
+        hasFullAccess: hasFullAccess
+      ))
+    }
 
     #if DEBUG
-      if showDebugPreviewBanner {
-        Section {
-          debugPreviewBanner
-        }
-      }
+    if viewModel.debugPreviewEnabled && !storeManager.canUse(.statistics) {
+      addSection(makeDebugPreviewBanner(localizer: localizer, onHide: onToggleDebugPreview))
+    }
     #endif
 
-      if hasFullAccess {
-        statsLiteDashboardSection
-        activitySection
-        habitsSection
-        metricDetailSections
-        milestonesSection
-      } else {
-        statsLiteDashboardSection
-        activitySection
-        historyInsightsSection
+    addSection(makeStatsLiteSection(
+      viewModel: viewModel,
+      dashboardPresentation: dashboardPresentation,
+      localizer: localizer
+    ))
+
+    addSection(makeActivitySection(
+      dashboardPresentation: dashboardPresentation,
+      localizer: localizer,
+      accentColor: accentColor,
+      hasFullAccess: hasFullAccess,
+      selectedRange: selectedRange,
+      effectiveSelectedRange: effectiveSelectedRange,
+      onSelectRange: onSelectRange
+    ))
+
+    if hasFullAccess {
+      addSection(makeHabitsSection(viewModel: viewModel, localizer: localizer))
+      for metric in [StatisticsOverviewMetric.screenshots, .recordings, .recordingTime, .storage] {
+        addSection(makeMetricDetailSection(
+          metric: metric,
+          dashboardData: viewModel.dashboardData,
+          selectedDetailRange: selectedDetailRange,
+          accentColor: accentColor,
+          localizer: localizer,
+          onSelectDetailRange: onSelectDetailRange
+        ))
       }
-    }
-    .formStyle(.grouped)
-    .navigationTitle(localized("Statistics"))
-    .modifier(StatisticsNavigationSubtitleModifier(subtitle: presentation == .window ? windowSubtitle : nil))
-    .frame(maxWidth: presentation == .settings ? 560 : .infinity, maxHeight: .infinity, alignment: .top)
-  }
-
-  private var headerSection: some View {
-    Section {
-      HStack(alignment: .top, spacing: 14) {
-        Image(systemName: "chart.bar.xaxis")
-          .font(.system(size: 19, weight: .semibold))
-          .foregroundStyle(accentColor)
-          .frame(width: 32, height: 32)
-
-        VStack(alignment: .leading, spacing: 4) {
-          HStack(spacing: 8) {
-            Text(localized("Statistics"))
-              .font(.title3.weight(.semibold))
-
-            if let badgeTitle = currentBadgeTitle {
-              StoreBadgeChip(title: badgeTitle, prominence: currentBadgeProminence)
-            }
-          }
-
-          Text(hasFullAccess
-               ? localized("Local capture totals, streaks, history, and milestones for this Mac.")
-               : localized("Today, this week, and recent capture activity stored locally on this Mac."))
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-
-        Spacer(minLength: 0)
-      }
-
-      HStack(alignment: .center, spacing: 12) {
-        if viewModel.isLoading {
-          ProgressView().controlSize(.small)
-        } else if let error = viewModel.loadError, viewModel.dashboardData.dailyBuckets.isEmpty {
-          Text(error).font(.caption).foregroundStyle(.secondary)
-        } else {
-          let total = viewModel.dashboardData.summary.totalScreenshotsCaptured + viewModel.dashboardData.summary.totalRecordingsCompleted
-          Text(total == 0
-               ? localized("No captures tracked yet")
-               : String(format: localized("%@ captures tracked locally"), total.formatted()))
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        Spacer(minLength: 0)
-      }
+      addSection(makeMilestonesSection(
+        viewModel: viewModel,
+        dashboardPresentation: dashboardPresentation,
+        localizer: localizer
+      ))
+    } else {
+      addSection(makeHistoryInsightsSection(
+        viewModel: viewModel,
+        dashboardPresentation: dashboardPresentation,
+        localizer: localizer,
+        accentColor: accentColor,
+        onUpgrade: onUpgrade,
+        onToggleDebugPreview: onToggleDebugPreview
+      ))
     }
   }
 
-  private var currentBadgeTitle: String? {
-  #if DEBUG
-    if showDebugPreviewBanner { return "Debug Preview" }
-  #endif
+  private func addSection(_ section: NSView) {
+    contentStack.addArrangedSubview(section)
+    section.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+  }
+
+  private func makeHeaderSection(
+    viewModel: StatisticsViewModel,
+    storeManager: StoreManager,
+    localizer: AppLocalizer,
+    accentColor: NSColor,
+    hasFullAccess: Bool
+  ) -> NSView {
+    let topRow = NSStackView()
+    topRow.orientation = .horizontal
+    topRow.alignment = .top
+    topRow.spacing = 14
+    topRow.translatesAutoresizingMaskIntoConstraints = false
+
+    let icon = AppKitUI.makeSymbolImageView("chart.bar.xaxis", pointSize: 19, weight: .semibold, tintColor: accentColor)
+    NSLayoutConstraint.activate([
+      icon.widthAnchor.constraint(equalToConstant: 32),
+      icon.heightAnchor.constraint(equalToConstant: 32),
+    ])
+
+    let titleRow = NSStackView()
+    titleRow.orientation = .horizontal
+    titleRow.alignment = .centerY
+    titleRow.spacing = 8
+    titleRow.translatesAutoresizingMaskIntoConstraints = false
+    titleRow.addArrangedSubview(AppKitUI.makeLabel(localizer.string("Statistics"), font: .systemFont(ofSize: 16, weight: .semibold)))
+
+    if let badgeTitle = currentBadgeTitle(viewModel: viewModel, storeManager: storeManager) {
+      titleRow.addArrangedSubview(
+        StoreBadgeChipView(
+          title: badgeTitle,
+          prominence: currentBadgeProminence(viewModel: viewModel, storeManager: storeManager)
+        )
+      )
+    }
+
+    let subtitle = AppKitUI.makeWrappingLabel(
+      hasFullAccess
+        ? localizer.string("Local capture totals, streaks, history, and milestones for this Mac.")
+        : localizer.string("Today, this week, and recent capture activity stored locally on this Mac."),
+      font: .systemFont(ofSize: 12),
+      color: .secondaryLabelColor
+    )
+
+    let textStack = NSStackView(views: [titleRow, subtitle])
+    textStack.orientation = .vertical
+    textStack.alignment = .leading
+    textStack.spacing = 4
+    textStack.translatesAutoresizingMaskIntoConstraints = false
+
+    topRow.addArrangedSubview(icon)
+    topRow.addArrangedSubview(textStack)
+    topRow.addArrangedSubview(AppKitUI.makeSpacer())
+
+    let statusRow = NSStackView()
+    statusRow.orientation = .horizontal
+    statusRow.alignment = .centerY
+    statusRow.spacing = 12
+    statusRow.translatesAutoresizingMaskIntoConstraints = false
+
+    if viewModel.isLoading {
+      let spinner = NSProgressIndicator()
+      spinner.style = .spinning
+      spinner.controlSize = .small
+      spinner.startAnimation(nil)
+      spinner.translatesAutoresizingMaskIntoConstraints = false
+      statusRow.addArrangedSubview(spinner)
+    } else if let error = viewModel.loadError, viewModel.dashboardData.dailyBuckets.isEmpty {
+      statusRow.addArrangedSubview(AppKitUI.makeLabel(error, font: .systemFont(ofSize: 11), color: .secondaryLabelColor))
+    } else {
+      let total = viewModel.dashboardData.summary.totalScreenshotsCaptured + viewModel.dashboardData.summary.totalRecordingsCompleted
+      let text = total == 0
+        ? localizer.string("No captures tracked yet")
+        : String(format: localizer.string("%@ captures tracked locally"), total.formatted())
+      statusRow.addArrangedSubview(AppKitUI.makeLabel(text, font: .systemFont(ofSize: 11), color: .secondaryLabelColor))
+    }
+    statusRow.addArrangedSubview(AppKitUI.makeSpacer())
+
+    return GroupedFormSectionView(rows: [topRow, statusRow])
+  }
+
+  private func currentBadgeTitle(viewModel: StatisticsViewModel, storeManager: StoreManager) -> String? {
+    #if DEBUG
+    if viewModel.debugPreviewEnabled && !storeManager.canUse(.statistics) {
+      return "Debug Preview"
+    }
+    #endif
     return storeManager.badgeTitle
   }
 
-  private var currentBadgeProminence: StoreBadgeChip.Prominence {
-  #if DEBUG
-    if showDebugPreviewBanner { return .free }
-  #endif
+  private func currentBadgeProminence(viewModel: StatisticsViewModel, storeManager: StoreManager) -> StoreBadgeChipView.Prominence {
+    #if DEBUG
+    if viewModel.debugPreviewEnabled && !storeManager.canUse(.statistics) {
+      return .free
+    }
+    #endif
     if storeManager.hasSupporterBadge { return .supporter }
     if storeManager.hasLifetimeUnlock { return .lifetime }
     return .free
   }
 
-  private var showDebugPreviewBanner: Bool {
   #if DEBUG
-    viewModel.debugPreviewEnabled && !storeManager.canUse(.statistics)
-  #else
-    false
+  private func makeDebugPreviewBanner(localizer: AppLocalizer, onHide: @escaping () -> Void) -> NSView {
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 10
+    row.translatesAutoresizingMaskIntoConstraints = false
+
+    row.addArrangedSubview(AppKitUI.makeSymbolImageView("hammer", pointSize: 13, tintColor: .secondaryLabelColor))
+    row.addArrangedSubview(AppKitUI.makeLabel(
+      localizer.string("Debug preview is forcing the paid statistics UI."),
+      font: .systemFont(ofSize: 12),
+      color: .secondaryLabelColor
+    ))
+    row.addArrangedSubview(AppKitUI.makeSpacer())
+    row.addArrangedSubview(ClosureButton(title: localizer.string("Hide"), onAction: onHide))
+    return GroupedFormSectionView(rows: [row])
+  }
   #endif
+
+  private func makeStatsLiteSection(
+    viewModel: StatisticsViewModel,
+    dashboardPresentation: StatisticsDashboardPresentation,
+    localizer: AppLocalizer
+  ) -> NSView {
+    GroupedFormSectionView(
+      headerTitle: localizer.string("Current Snapshot"),
+      footerText: localizer.string("Recent statistics are free. Everything is computed from local events stored on this Mac."),
+      rows: [
+        StatisticsMetricRowView(
+          title: localizer.string("Today"),
+          value: dashboardPresentation.todayAggregate.totalCaptureCount.formatted(),
+          detail: StatisticsDashboardPresentation.captureMixLabel(dashboardPresentation.todayAggregate),
+          systemImage: "sun.max",
+          recentValues: dashboardPresentation.recentMetricValues(dayCount: 7) { Double($0.screenshotCount + $0.recordingCount) }
+        ),
+        StatisticsMetricRowView(
+          title: localizer.string("This Week"),
+          value: dashboardPresentation.currentWeekAggregate.totalCaptureCount.formatted(),
+          detail: StatisticsDashboardPresentation.captureMixLabel(dashboardPresentation.currentWeekAggregate),
+          systemImage: "calendar",
+          recentValues: dashboardPresentation.recentMetricValues(dayCount: 7) { Double($0.screenshotCount + $0.recordingCount) }
+        ),
+        StatisticsMetricRowView(
+          title: localizer.string("Current Streak"),
+          value: StatisticsDashboardPresentation.dayCountLabel(viewModel.dashboardData.summary.currentCaptureStreakDays),
+          detail: localizer.string("Consecutive active days"),
+          systemImage: "flame"
+        ),
+        StatisticsMetricRowView(
+          title: localizer.string("Active Days"),
+          value: viewModel.dashboardData.summary.activeCaptureDays.formatted(),
+          detail: localizer.string("Days with captures on this Mac"),
+          systemImage: "checkmark.circle"
+        ),
+      ]
+    )
   }
 
-  private var debugPreviewBanner: some View {
-  #if DEBUG
-    HStack(spacing: 10) {
-      Label(localized("Debug preview is forcing the paid statistics UI."), systemImage: "hammer")
-        .font(.subheadline).foregroundStyle(.secondary)
-      Spacer(minLength: 0)
-      Button(localized("Hide")) { viewModel.debugPreviewEnabled = false }
-        .buttonStyle(.bordered)
-    }
-  #else
-    EmptyView()
-  #endif
-  }
+  private func makeActivitySection(
+    dashboardPresentation: StatisticsDashboardPresentation,
+    localizer: AppLocalizer,
+    accentColor: NSColor,
+    hasFullAccess: Bool,
+    selectedRange: StatisticsGraphRange,
+    effectiveSelectedRange: StatisticsGraphRange,
+    onSelectRange: @escaping (StatisticsGraphRange) -> Void
+  ) -> NSView {
+    let headerRow = NSStackView()
+    headerRow.orientation = .horizontal
+    headerRow.alignment = .centerY
+    headerRow.spacing = 12
+    headerRow.translatesAutoresizingMaskIntoConstraints = false
+    headerRow.addArrangedSubview(AppKitUI.makeLabel(localizer.string("Activity"), font: .systemFont(ofSize: 13, weight: .semibold)))
+    headerRow.addArrangedSubview(AppKitUI.makeSpacer())
 
-  private var statsLiteDashboardSection: some View {
-    Section {
-      StatisticsMetricRow(
-        title: localized("Today"),
-        value: dashboardPresentation.todayAggregate.totalCaptureCount.formatted(),
-        detail: StatisticsDashboardPresentation.captureMixLabel(dashboardPresentation.todayAggregate),
-        systemImage: "sun.max",
-        recentValues: dashboardPresentation.recentMetricValues(dayCount: 7) { Double($0.screenshotCount + $0.recordingCount) }
-      )
-      StatisticsMetricRow(
-        title: localized("This Week"),
-        value: dashboardPresentation.currentWeekAggregate.totalCaptureCount.formatted(),
-        detail: StatisticsDashboardPresentation.captureMixLabel(dashboardPresentation.currentWeekAggregate),
-        systemImage: "calendar",
-        recentValues: dashboardPresentation.recentMetricValues(dayCount: 7) { Double($0.screenshotCount + $0.recordingCount) }
-      )
-      StatisticsMetricRow(
-        title: localized("Current Streak"),
-        value: StatisticsDashboardPresentation.dayCountLabel(viewModel.dashboardData.summary.currentCaptureStreakDays),
-        detail: localized("Consecutive active days"),
-        systemImage: "flame"
-      )
-      StatisticsMetricRow(
-        title: localized("Active Days"),
-        value: viewModel.dashboardData.summary.activeCaptureDays.formatted(),
-        detail: localized("Days with captures on this Mac"),
-        systemImage: "checkmark.circle"
-      )
-    } header: {
-      Text(localized("Current Snapshot"))
-    } footer: {
-      Text(localized("Recent statistics are free. Everything is computed from local events stored on this Mac."))
-    }
-  }
-
-  private var habitsSection: some View {
-    Section {
-      StatisticsMetricRow(
-        title: localized("Average Screenshot Time"),
-        value: StatisticsFormatting.formatDuration(viewModel.dashboardData.summary.averageScreenshotEditorCompletionDurationMS),
-        detail: localized("Editor entry to copy/save"),
-        systemImage: "stopwatch"
-      )
-      StatisticsMetricRow(
-        title: localized("Current Streak"),
-        value: StatisticsDashboardPresentation.dayCountLabel(viewModel.dashboardData.summary.currentCaptureStreakDays),
-        detail: localized("Consecutive active days"),
-        systemImage: "flame"
-      )
-      StatisticsMetricRow(
-        title: localized("Best Streak"),
-        value: StatisticsDashboardPresentation.dayCountLabel(viewModel.dashboardData.summary.bestCaptureStreakDays),
-        detail: localized("Personal best"),
-        systemImage: "trophy"
-      )
-      StatisticsMetricRow(
-        title: localized("Active Days"),
-        value: viewModel.dashboardData.summary.activeCaptureDays.formatted(),
-        detail: localized("Days with captures"),
-        systemImage: "calendar"
-      )
-    } header: {
-      Text(localized("Habits"))
-    } footer: {
-      Text(localized("Usage rhythm and editing pace across your capture sessions."))
-    }
-  }
-
-  @State private var selectedRange: StatisticsGraphRange = .sixMonths
-  @State private var selectedDetailRange: StatisticsGraphRange = .sixMonths
-
-  private var effectiveSelectedRange: StatisticsGraphRange {
-    hasFullAccess ? selectedRange : .sevenDays
-  }
-
-  private var activitySection: some View {
-    Section {
-      activitySectionContent
-    } header: {
-      activitySectionHeader
-    } footer: {
-      let description = dashboardPresentation.dayRangeDescription(for: effectiveSelectedRange)
-      Text(hasFullAccess ? description : String(format: localized("%@. Unlock full statistics for 3 months, 6 months, 1 year, and all-time history."), description))
-    }
-  }
-
-  private var activitySectionHeader: some View {
-    HStack {
-      Text(localized("Activity"))
-      Spacer(minLength: 12)
-      if hasFullAccess {
-        Picker(localized("Activity Range"), selection: $selectedRange) {
-          ForEach(StatisticsGraphRange.allCases) { range in
-            Text(range.title).tag(range)
-          }
-        }
-        .pickerStyle(.menu)
-        .labelsHidden()
-      } else {
-        Text(localized("Last 7 days"))
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
+    if hasFullAccess {
+      let ranges = StatisticsGraphRange.allCases
+      let selectedIndex = ranges.firstIndex(of: selectedRange) ?? 0
+      let popup = ClosurePopUpButton(titles: ranges.map(\.title), selectedIndex: selectedIndex) { index in
+        guard ranges.indices.contains(index) else { return }
+        onSelectRange(ranges[index])
       }
-    }
-  }
-
-  @ViewBuilder
-  private var activitySectionContent: some View {
-    if hasAnyCaptureData {
-      VStack(alignment: .leading, spacing: 12) {
-        if dashboardPresentation.hasActivity(in: effectiveSelectedRange) {
-          if effectiveSelectedRange == .sevenDays {
-            StatisticsRecentActivityBarChart(days: dashboardPresentation.recentActivityDays(dayCount: 7), accentColor: accentColor)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(.vertical, 4)
-          } else {
-            StatisticsContributionGraph(
-              weeks: dashboardPresentation.makeGraphWeeks(range: effectiveSelectedRange),
-              weekdaySymbols: StatisticsDashboardPresentation.orderedWeekdaySymbols(),
-              accentColor: accentColor
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 4)
-          }
-
-          StatisticsActivitySummaryRow(
-            totalCaptures: dashboardPresentation.aggregate(for: effectiveSelectedRange).totalCaptureCount.formatted(),
-            activeDays: dashboardPresentation.activeDayCount(in: effectiveSelectedRange).formatted(),
-            busiestDay: dashboardPresentation.busiestDaySummary(in: effectiveSelectedRange)
-          )
-          .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-          ContentUnavailableView {
-            Label(localized("No activity in this range"), systemImage: "calendar.badge.exclamationmark")
-          } description: {
-            Text(hasFullAccess
-                 ? localized("Try a wider range to see older capture sessions on this Mac.")
-                 : localized("Older activity is still tracked locally. Unlock full statistics to browse longer history."))
-          }
-          .frame(maxWidth: .infinity).padding(.vertical, 18)
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      popup.controlSize = .small
+      headerRow.addArrangedSubview(popup)
     } else {
-      ContentUnavailableView {
-        Label(localized("No capture activity yet"), systemImage: "chart.xyaxis.line")
-      } description: {
-        Text(localized("Take a screenshot or record a video, and your activity history will start building here."))
-      }
-      .frame(maxWidth: .infinity).padding(.vertical, 18)
-    }
-  }
-
-  @ViewBuilder
-  private var metricDetailSections: some View {
-    metricDetailSection(.screenshots)
-    metricDetailSection(.recordings)
-    metricDetailSection(.recordingTime)
-    metricDetailSection(.storage)
-  }
-
-  private func metricDetailSection(_ metric: StatisticsOverviewMetric) -> some View {
-    Section {
-      StatisticsMetricDetailPanel(
-        metric: metric,
-        dashboardData: viewModel.dashboardData,
-        selectedRange: selectedDetailRange,
-        accentColor: accentColor
+      headerRow.addArrangedSubview(
+        AppKitUI.makeLabel(localizer.string("Last 7 days"), font: .systemFont(ofSize: 11, weight: .semibold), color: .secondaryLabelColor)
       )
-    } header: {
-      metricDetailSectionHeader(metric)
-    } footer: {
-      let bounds = statisticsGraphBounds(for: selectedDetailRange, dashboardData: viewModel.dashboardData)
-      Text("\(StatisticsFormatting.formatDate(bounds.startDate)) to \(StatisticsFormatting.formatDate(bounds.endDate))")
     }
-  }
 
-  private func metricDetailSectionHeader(_ metric: StatisticsOverviewMetric) -> some View {
-    HStack {
-      Text(metric.sectionTitle)
-      Spacer(minLength: 12)
-      Picker(String(format: localized("%@ Range"), metric.menuTitle), selection: $selectedDetailRange) {
-        ForEach(StatisticsGraphRange.allCases) { range in
-          Text(range.title).tag(range)
+    let content: NSView
+    if dashboardPresentation.hasAnyCaptureData {
+      if dashboardPresentation.hasActivity(in: effectiveSelectedRange) {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let chart: NSView
+        if effectiveSelectedRange == .sevenDays {
+          chart = StatisticsRecentActivityBarChartView(
+            days: dashboardPresentation.recentActivityDays(dayCount: 7),
+            accentColor: accentColor
+          )
+        } else {
+          chart = StatisticsContributionGraphView(
+            weeks: dashboardPresentation.makeGraphWeeks(range: effectiveSelectedRange),
+            weekdaySymbols: StatisticsDashboardPresentation.orderedWeekdaySymbols(),
+            accentColor: accentColor
+          )
         }
+        stack.addArrangedSubview(chart)
+        chart.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        let summary = StatisticsActivitySummaryRowView(
+          totalCaptures: dashboardPresentation.aggregate(for: effectiveSelectedRange).totalCaptureCount.formatted(),
+          activeDays: dashboardPresentation.activeDayCount(in: effectiveSelectedRange).formatted(),
+          busiestDay: dashboardPresentation.busiestDaySummary(in: effectiveSelectedRange)
+        )
+        stack.addArrangedSubview(summary)
+        summary.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        content = stack
+      } else {
+        content = AppKitUI.makeContentUnavailableView(
+          symbol: "calendar.badge.exclamationmark",
+          title: localizer.string("No activity in this range"),
+          description: hasFullAccess
+            ? localizer.string("Try a wider range to see older capture sessions on this Mac.")
+            : localizer.string("Older activity is still tracked locally. Unlock full statistics to browse longer history.")
+        )
       }
-      .pickerStyle(.menu)
-      .labelsHidden()
+    } else {
+      content = AppKitUI.makeContentUnavailableView(
+        symbol: "chart.xyaxis.line",
+        title: localizer.string("No capture activity yet"),
+        description: localizer.string("Take a screenshot or record a video, and your activity history will start building here.")
+      )
     }
+
+    let description = dashboardPresentation.dayRangeDescription(for: effectiveSelectedRange)
+    let footer = hasFullAccess
+      ? description
+      : String(format: localizer.string("%@. Unlock full statistics for 3 months, 6 months, 1 year, and all-time history."), description)
+
+    return GroupedFormSectionView(headerView: headerRow, footerText: footer, rows: [content])
   }
 
-  private var historyInsightsSection: some View {
-    Section {
-      VStack(alignment: .leading, spacing: 14) {
-        HStack(alignment: .top, spacing: 12) {
-          Image(systemName: "chart.line.uptrend.xyaxis")
-            .font(.system(size: 18, weight: .semibold))
-            .foregroundStyle(accentColor)
-            .frame(width: 28, height: 28)
+  private func makeHabitsSection(viewModel: StatisticsViewModel, localizer: AppLocalizer) -> NSView {
+    GroupedFormSectionView(
+      headerTitle: localizer.string("Habits"),
+      footerText: localizer.string("Usage rhythm and editing pace across your capture sessions."),
+      rows: [
+        StatisticsMetricRowView(
+          title: localizer.string("Average Screenshot Time"),
+          value: StatisticsFormatting.formatDuration(viewModel.dashboardData.summary.averageScreenshotEditorCompletionDurationMS),
+          detail: localizer.string("Editor entry to copy/save"),
+          systemImage: "stopwatch"
+        ),
+        StatisticsMetricRowView(
+          title: localizer.string("Current Streak"),
+          value: StatisticsDashboardPresentation.dayCountLabel(viewModel.dashboardData.summary.currentCaptureStreakDays),
+          detail: localizer.string("Consecutive active days"),
+          systemImage: "flame"
+        ),
+        StatisticsMetricRowView(
+          title: localizer.string("Best Streak"),
+          value: StatisticsDashboardPresentation.dayCountLabel(viewModel.dashboardData.summary.bestCaptureStreakDays),
+          detail: localizer.string("Personal best"),
+          systemImage: "trophy"
+        ),
+        StatisticsMetricRowView(
+          title: localizer.string("Active Days"),
+          value: viewModel.dashboardData.summary.activeCaptureDays.formatted(),
+          detail: localizer.string("Days with captures"),
+          systemImage: "calendar"
+        ),
+      ]
+    )
+  }
 
-          VStack(alignment: .leading, spacing: 4) {
-            Text(localized("History & Insights"))
-              .font(.body.weight(.semibold))
-            Text(String(format: localized("%@ captures are already tracked locally. Unlock long-term trends, storage growth, timing, milestones, and metric drilldowns."), dashboardPresentation.totalCaptureCount.formatted()))
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-          }
+  private func makeMetricDetailSection(
+    metric: StatisticsOverviewMetric,
+    dashboardData: StatisticsDashboard,
+    selectedDetailRange: StatisticsGraphRange,
+    accentColor: NSColor,
+    localizer: AppLocalizer,
+    onSelectDetailRange: @escaping (StatisticsGraphRange) -> Void
+  ) -> NSView {
+    let headerRow = NSStackView()
+    headerRow.orientation = .horizontal
+    headerRow.alignment = .centerY
+    headerRow.spacing = 12
+    headerRow.translatesAutoresizingMaskIntoConstraints = false
+    headerRow.addArrangedSubview(AppKitUI.makeLabel(metric.sectionTitle, font: .systemFont(ofSize: 13, weight: .semibold)))
+    headerRow.addArrangedSubview(AppKitUI.makeSpacer())
 
-          Spacer(minLength: 0)
-        }
-
-        HStack(spacing: 10) {
-          StatisticsInsightPill(title: localized("Tracked"), value: dashboardPresentation.totalCaptureCount.formatted())
-          StatisticsInsightPill(title: localized("Active Days"), value: viewModel.dashboardData.summary.activeCaptureDays.formatted())
-          StatisticsInsightPill(title: localized("Storage"), value: StatisticsFormatting.formatBytes(viewModel.dashboardData.summary.totalCaptureBytesProduced))
-        }
-
-        HStack(spacing: 10) {
-          Button(localized("Unlock Full Statistics"), action: onUpgrade)
-            .buttonStyle(.borderedProminent)
-        #if DEBUG
-          Button(localized(viewModel.debugPreviewEnabled ? "Hide Debug Preview" : "Show Debug Preview")) {
-            viewModel.debugPreviewEnabled.toggle()
-          }
-          .buttonStyle(.bordered)
-        #endif
-          Spacer(minLength: 0)
-        }
-      }
-      .padding(.vertical, 4)
-    } header: {
-      Text(localized("History & Insights"))
-    } footer: {
-      Text(localized("Included with Lifetime and Supporter. No subscription."))
+    let ranges = StatisticsGraphRange.allCases
+    let selectedIndex = ranges.firstIndex(of: selectedDetailRange) ?? 0
+    let popup = ClosurePopUpButton(titles: ranges.map(\.title), selectedIndex: selectedIndex) { index in
+      guard ranges.indices.contains(index) else { return }
+      onSelectDetailRange(ranges[index])
     }
+    popup.controlSize = .small
+    headerRow.addArrangedSubview(popup)
+
+    let panel = StatisticsMetricDetailPanelView(
+      metric: metric,
+      dashboardData: dashboardData,
+      selectedRange: selectedDetailRange,
+      accentColor: accentColor,
+      localizer: localizer
+    )
+    let bounds = statisticsGraphBounds(for: selectedDetailRange, dashboardData: dashboardData)
+    let footer = "\(StatisticsFormatting.formatDate(bounds.startDate)) to \(StatisticsFormatting.formatDate(bounds.endDate))"
+
+    return GroupedFormSectionView(headerView: headerRow, footerText: footer, rows: [panel])
   }
 
-  private var milestonesSection: some View {
-    Section {
-      LabeledContent(localized("First Screenshot")) {
-        Text(StatisticsFormatting.formatDateOptional(viewModel.dashboardData.firstScreenshotAt))
-      }
-      LabeledContent(localized("First Recording")) {
-        Text(StatisticsFormatting.formatDateOptional(viewModel.dashboardData.firstRecordingAt))
-      }
-      LabeledContent(localized("Most Active Day")) {
-        Text(dashboardPresentation.mostActiveDayLabel)
-      }
-    } header: {
-      Text(localized("Milestones"))
-    }
+  private func makeHistoryInsightsSection(
+    viewModel: StatisticsViewModel,
+    dashboardPresentation: StatisticsDashboardPresentation,
+    localizer: AppLocalizer,
+    accentColor: NSColor,
+    onUpgrade: @escaping () -> Void,
+    onToggleDebugPreview: @escaping () -> Void
+  ) -> NSView {
+    let stack = NSStackView()
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 14
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    let topRow = NSStackView()
+    topRow.orientation = .horizontal
+    topRow.alignment = .top
+    topRow.spacing = 12
+    topRow.translatesAutoresizingMaskIntoConstraints = false
+
+    let icon = AppKitUI.makeSymbolImageView("chart.line.uptrend.xyaxis", pointSize: 18, weight: .semibold, tintColor: accentColor)
+    NSLayoutConstraint.activate([
+      icon.widthAnchor.constraint(equalToConstant: 28),
+      icon.heightAnchor.constraint(equalToConstant: 28),
+    ])
+
+    let textStack = NSStackView(views: [
+      AppKitUI.makeLabel(localizer.string("History & Insights"), font: .systemFont(ofSize: 13, weight: .semibold)),
+      AppKitUI.makeWrappingLabel(
+        String(
+          format: localizer.string("%@ captures are already tracked locally. Unlock long-term trends, storage growth, timing, milestones, and metric drilldowns."),
+          dashboardPresentation.totalCaptureCount.formatted()
+        ),
+        font: .systemFont(ofSize: 11.5),
+        color: .secondaryLabelColor
+      ),
+    ])
+    textStack.orientation = .vertical
+    textStack.alignment = .leading
+    textStack.spacing = 4
+    textStack.translatesAutoresizingMaskIntoConstraints = false
+
+    topRow.addArrangedSubview(icon)
+    topRow.addArrangedSubview(textStack)
+    topRow.addArrangedSubview(AppKitUI.makeSpacer())
+
+    let pillsRow = NSStackView(views: [
+      StatisticsInsightPillView(title: localizer.string("Tracked"), value: dashboardPresentation.totalCaptureCount.formatted()),
+      StatisticsInsightPillView(title: localizer.string("Active Days"), value: viewModel.dashboardData.summary.activeCaptureDays.formatted()),
+      StatisticsInsightPillView(title: localizer.string("Storage"), value: StatisticsFormatting.formatBytes(viewModel.dashboardData.summary.totalCaptureBytesProduced)),
+    ])
+    pillsRow.orientation = .horizontal
+    pillsRow.alignment = .top
+    pillsRow.distribution = .fillEqually
+    pillsRow.spacing = 10
+    pillsRow.translatesAutoresizingMaskIntoConstraints = false
+
+    let buttonsRow = NSStackView()
+    buttonsRow.orientation = .horizontal
+    buttonsRow.alignment = .centerY
+    buttonsRow.spacing = 10
+    buttonsRow.translatesAutoresizingMaskIntoConstraints = false
+
+    let unlockButton = ClosureButton(title: localizer.string("Unlock Full Statistics"), onAction: onUpgrade)
+    unlockButton.bezelColor = .controlAccentColor
+    buttonsRow.addArrangedSubview(unlockButton)
+
+    #if DEBUG
+    let debugButton = ClosureButton(
+      title: localizer.string(viewModel.debugPreviewEnabled ? "Hide Debug Preview" : "Show Debug Preview"),
+      onAction: onToggleDebugPreview
+    )
+    buttonsRow.addArrangedSubview(debugButton)
+    #endif
+    buttonsRow.addArrangedSubview(AppKitUI.makeSpacer())
+
+    stack.addArrangedSubview(topRow)
+    topRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    stack.addArrangedSubview(pillsRow)
+    pillsRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    stack.addArrangedSubview(buttonsRow)
+    buttonsRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+    return GroupedFormSectionView(
+      headerTitle: localizer.string("History & Insights"),
+      footerText: localizer.string("Included with Lifetime and Supporter. No subscription."),
+      rows: [stack]
+    )
   }
 
-  private func localized(_ value: String.LocalizationValue) -> String {
-    localizer.string(value)
-  }
-
-  private func localized(_ value: String) -> String {
-    localizer.string(value)
+  private func makeMilestonesSection(
+    viewModel: StatisticsViewModel,
+    dashboardPresentation: StatisticsDashboardPresentation,
+    localizer: AppLocalizer
+  ) -> NSView {
+    GroupedFormSectionView(
+      headerTitle: localizer.string("Milestones"),
+      rows: [
+        AppKitUI.makeLabeledRow(
+          title: localizer.string("First Screenshot"),
+          control: AppKitUI.makeLabel(
+            StatisticsFormatting.formatDateOptional(viewModel.dashboardData.firstScreenshotAt),
+            color: .secondaryLabelColor
+          )
+        ),
+        AppKitUI.makeLabeledRow(
+          title: localizer.string("First Recording"),
+          control: AppKitUI.makeLabel(
+            StatisticsFormatting.formatDateOptional(viewModel.dashboardData.firstRecordingAt),
+            color: .secondaryLabelColor
+          )
+        ),
+        AppKitUI.makeLabeledRow(
+          title: localizer.string("Most Active Day"),
+          control: AppKitUI.makeLabel(
+            dashboardPresentation.mostActiveDayLabel,
+            color: .secondaryLabelColor
+          )
+        ),
+      ]
+    )
   }
 }

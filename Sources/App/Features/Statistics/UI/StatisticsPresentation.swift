@@ -1,10 +1,10 @@
 import AppKit
-import SwiftUI
 
 @MainActor
 final class StatisticsWindowController: NSWindowController, NSWindowDelegate {
   private let localizer: AppLocalizer
   private let storeManager: StoreManager
+  private let statisticsViewController: StatisticsViewController
   private var dockPresenceReason: AppDockPresenceReason {
     .statistics(ObjectIdentifier(self))
   }
@@ -37,16 +37,15 @@ final class StatisticsWindowController: NSWindowController, NSWindowDelegate {
     toolbar.displayMode = .iconOnly
     window.toolbar = toolbar
 
-    window.contentView = NSHostingView(
-      rootView: StatisticsView(
-        presentation: .window,
-        storeManager: storeManager,
-        statisticsStore: statisticsStore,
-        onUpgrade: presentPaywall
-      )
-        .environment(\.locale, localizer.locale)
-        .frame(minWidth: 660, minHeight: 560)
+    let viewController = StatisticsViewController(
+      presentation: .window,
+      storeManager: storeManager,
+      statisticsStore: statisticsStore,
+      localizer: localizer,
+      onUpgrade: presentPaywall
     )
+    self.statisticsViewController = viewController
+    window.contentViewController = viewController
 
     super.init(window: window)
     window.delegate = self
@@ -61,6 +60,7 @@ final class StatisticsWindowController: NSWindowController, NSWindowDelegate {
     window.title = String(localized: "Statistics", bundle: localizer.bundle)
     window.subtitle = Self.windowSubtitle(storeManager: storeManager, localizer: localizer)
     window.toolbarStyle = .unified
+    statisticsViewController.refreshData()
     window.center()
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)

@@ -2,55 +2,69 @@ import AppKit
 import AVFoundation
 import AVKit
 import CoreMedia
-import SwiftUI
 
-struct PostRecordingWebcamOverlayPreview: NSViewRepresentable {
-  let url: URL
-  let seconds: Double
-  let isPlaying: Bool
+@MainActor
+final class PostRecordingWebcamOverlayPreviewView: NSView {
+  private let playerLayer = AVPlayerLayer()
+  private var player: AVPlayer?
+  private var currentURL: URL?
 
-  final class Coordinator: @unchecked Sendable {
-    var player: AVPlayer?
-    var url: URL?
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    wantsLayer = true
+    layer?.masksToBounds = true
+    layer?.borderWidth = 1
+    layer?.borderColor = NSColor.white.withAlphaComponent(0.55).cgColor
+    playerLayer.videoGravity = .resizeAspectFill
+    layer?.addSublayer(playerLayer)
   }
 
-  final class PlayerLayerView: NSView {
-    let playerLayer = AVPlayerLayer()
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
 
-    override init(frame frameRect: NSRect) {
-      super.init(frame: frameRect)
-      wantsLayer = true
-      playerLayer.videoGravity = .resizeAspectFill
-      layer?.addSublayer(playerLayer)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-      nil
-    }
-
-    override func layout() {
-      super.layout()
-      playerLayer.frame = bounds
+  deinit {
+    let activePlayer = player
+    MainActor.assumeIsolated {
+      activePlayer?.pause()
     }
   }
 
-  func makeCoordinator() -> Coordinator {
-    Coordinator()
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    nil
   }
 
-  func makeNSView(context: Context) -> PlayerLayerView {
-    let view = PlayerLayerView()
-    configurePlayerIfNeeded(in: view, coordinator: context.coordinator)
-    return view
+  override func layout() {
+    super.layout()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    playerLayer.frame = bounds
+    CATransaction.commit()
   }
 
-  func updateNSView(_ nsView: PlayerLayerView, context: Context) {
-    configurePlayerIfNeeded(in: nsView, coordinator: context.coordinator)
-    guard let player = context.coordinator.player else {
-      return
+  func configure(url: URL, seconds: Double, isPlaying: Bool, shape: WebcamShape) {
+    if currentURL != url {
+      player?.pause()
+      let newPlayer = AVPlayer(url: url)
+      newPlayer.isMuted = true
+      newPlayer.actionAtItemEnd = .pause
+      playerLayer.player = newPlayer
+      player = newPlayer
+      currentURL = url
     }
 
+    let cornerRadius: CGFloat
+    switch shape {
+    case .circle:
+      cornerRadius = min(bounds.width, bounds.height) * 0.5
+    case .roundedRect:
+      cornerRadius = min(bounds.height * 0.18, 18)
+    }
+    layer?.cornerRadius = cornerRadius
+    layer?.cornerCurve = .continuous
+
+    guard let player else { return }
     let current = CMTimeGetSeconds(player.currentTime())
     if current.isFinite, abs(current - seconds) > (isPlaying ? 0.35 : 0.05) {
       player.seek(
@@ -69,43 +83,94 @@ struct PostRecordingWebcamOverlayPreview: NSViewRepresentable {
     }
   }
 
-  static func dismantleNSView(_ nsView: PlayerLayerView, coordinator: Coordinator) {
-    coordinator.player?.pause()
-    nsView.playerLayer.player = nil
-    coordinator.player = nil
-    coordinator.url = nil
-  }
-
-  private func configurePlayerIfNeeded(in view: PlayerLayerView, coordinator: Coordinator) {
-    guard coordinator.url != url else {
-      return
-    }
-
-    let player = AVPlayer(url: url)
-    player.isMuted = true
-    player.actionAtItemEnd = .pause
-    view.playerLayer.player = player
-    coordinator.player = player
-    coordinator.url = url
+  func tearDown() {
+    player?.pause()
+    playerLayer.player = nil
+    player = nil
+    currentURL = nil
   }
 }
 
-struct PostRecordingPlayerPreview: NSViewRepresentable {
-  let url: URL
-  @ObservedObject var playbackState: PostRecordingPreviewPlaybackState
-  let isMuted: Bool
+@MainActor
+final class PostRecordingPlayerPreviewView: NSView {
+  private let playerView = AVPlayerView()
+  private var player: AVPlayer?
+  private var timeObserver: Any?
+  private var currentURL: URL?
+  private weak var playbackState: PostRecordingPreviewPlaybackState?
 
-  final class Coordinator: @unchecked Sendable {
-    var player: AVPlayer?
-    var timeObserver: Any?
-    weak var playbackState: PostRecordingPreviewPlaybackState?
+  init(url: URL, playbackState: PostRecordingPreviewPlaybackState, isMuted: Bool) {
+    self.playbackState = playbackState
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
 
-    func installTimeObserver(on player: AVPlayer) {
-      removeTimeObserver()
-      timeObserver = player.addPeriodicTimeObserver(
-        forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
-        queue: .main
-      ) { [weak self, weak player] time in
+    playerView.controlsStyle = .none
+    playerView.videoGravity = .resizeAspect
+    playerView.showsFullScreenToggleButton = false
+    playerView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(playerView)
+
+    NSLayoutConstraint.activate([
+      playerView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      playerView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      playerView.topAnchor.constraint(equalTo: topAnchor),
+      playerView.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+
+    configure(url: url, isMuted: isMuted)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  deinit {
+    MainActor.assumeIsolated {
+      player?.pause()
+      if let timeObserver, let player {
+        player.removeTimeObserver(timeObserver)
+      }
+      playbackState?.detach(player: player)
+    }
+  }
+
+  func updateMuted(_ isMuted: Bool) {
+    player?.isMuted = isMuted
+  }
+
+  func tearDown() {
+    player?.pause()
+    playbackState?.detach(player: player)
+    removeTimeObserver()
+    playerView.player = nil
+    player = nil
+    currentURL = nil
+  }
+
+  private func configure(url: URL, isMuted: Bool) {
+    guard currentURL != url else {
+      player?.isMuted = isMuted
+      return
+    }
+    tearDown()
+    let newPlayer = AVPlayer(url: url)
+    newPlayer.actionAtItemEnd = .pause
+    newPlayer.isMuted = isMuted
+    playerView.player = newPlayer
+    player = newPlayer
+    currentURL = url
+    playbackState?.attach(player: newPlayer)
+    installTimeObserver(on: newPlayer)
+  }
+
+  private func installTimeObserver(on player: AVPlayer) {
+    removeTimeObserver()
+    timeObserver = player.addPeriodicTimeObserver(
+      forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
+      queue: .main
+    ) { [weak self, weak player] time in
+      MainActor.assumeIsolated {
         guard let self, let playbackState = self.playbackState else {
           return
         }
@@ -113,69 +178,12 @@ struct PostRecordingPlayerPreview: NSViewRepresentable {
         playbackState.updateFromPlayer(seconds: seconds, isPlaying: (player?.rate ?? 0) != 0)
       }
     }
+  }
 
-    func removeTimeObserver() {
-      if let timeObserver, let player {
-        player.removeTimeObserver(timeObserver)
-      }
-      timeObserver = nil
+  private func removeTimeObserver() {
+    if let timeObserver, let player {
+      player.removeTimeObserver(timeObserver)
     }
-  }
-
-  func makeCoordinator() -> Coordinator {
-    Coordinator()
-  }
-
-  func makeNSView(context: Context) -> AVPlayerView {
-    let view = AVPlayerView()
-    view.controlsStyle = .none
-    view.videoGravity = .resizeAspect
-    view.showsFullScreenToggleButton = false
-    context.coordinator.playbackState = playbackState
-
-    let player = AVPlayer(url: url)
-    player.actionAtItemEnd = .pause
-    player.isMuted = isMuted
-    view.player = player
-    context.coordinator.player = player
-    playbackState.attach(player: player)
-    context.coordinator.installTimeObserver(on: player)
-    return view
-  }
-
-  func updateNSView(_ nsView: AVPlayerView, context: Context) {
-    context.coordinator.playbackState = playbackState
-    guard let currentURL = (nsView.player?.currentItem?.asset as? AVURLAsset)?.url else {
-      let player = AVPlayer(url: url)
-      player.actionAtItemEnd = .pause
-      player.isMuted = isMuted
-      nsView.player = player
-      context.coordinator.player = player
-      playbackState.attach(player: player)
-      context.coordinator.installTimeObserver(on: player)
-      return
-    }
-
-    guard currentURL != url else {
-      nsView.player?.isMuted = isMuted
-      return
-    }
-
-    nsView.player?.pause()
-    let player = AVPlayer(url: url)
-    player.actionAtItemEnd = .pause
-    player.isMuted = isMuted
-    nsView.player = player
-    context.coordinator.player = player
-    playbackState.attach(player: player)
-    context.coordinator.installTimeObserver(on: player)
-  }
-
-  static func dismantleNSView(_ nsView: AVPlayerView, coordinator: Coordinator) {
-    nsView.player?.pause()
-    coordinator.playbackState?.detach(player: coordinator.player)
-    coordinator.removeTimeObserver()
-    nsView.player = nil
-    coordinator.player = nil
+    timeObserver = nil
   }
 }

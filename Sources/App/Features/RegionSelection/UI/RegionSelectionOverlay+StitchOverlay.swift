@@ -1,6 +1,5 @@
 import AppKit
 import CoreGraphics
-import SwiftUI
 
 @MainActor
 extension RegionSelectionView {
@@ -58,19 +57,17 @@ extension RegionSelectionView {
       return
     }
 
-    let host = NSHostingView(
-      rootView: StitchRecordingFloatingBar(
-        onStop: { [weak self] in
-          self?.stopStitchRecording(applyResult: true)
-        }
-      )
+    let barView = StitchRecordingFloatingBarView(
+      onStop: { [weak self] in
+        self?.stopStitchRecording(applyResult: true)
+      }
     )
-    host.layoutSubtreeIfNeeded()
-    var panelSize = host.fittingSize
+    barView.layoutSubtreeIfNeeded()
+    var panelSize = barView.fittingSize
     if panelSize.width < 150 || panelSize.height < 40 {
       panelSize = CGSize(width: 164, height: 44)
     }
-    host.frame = CGRect(origin: .zero, size: panelSize)
+    barView.frame = CGRect(origin: .zero, size: panelSize)
 
     let panel: NSPanel
     if let existing = stitchControlPanel {
@@ -96,7 +93,7 @@ extension RegionSelectionView {
       stitchControlPanel = panel
     }
 
-    panel.contentView = host
+    panel.contentView = barView
     positionStitchControlPanel(panel, relativeTo: overlayWindow)
     panel.orderFrontRegardless()
   }

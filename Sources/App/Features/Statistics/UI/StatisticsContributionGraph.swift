@@ -1,4 +1,4 @@
-import SwiftUI
+import AppKit
 
 struct StatisticsGraphBounds {
   let startDate: Date
@@ -20,72 +20,118 @@ struct StatisticsGraphDay: Identifiable {
   var isToday: Bool { Calendar.autoupdatingCurrent.isDateInToday(date) }
 }
 
-struct StatisticsContributionGraph: View {
-  let weeks: [StatisticsGraphWeek]
-  let weekdaySymbols: [String]
-  let accentColor: Color
+@MainActor
+final class StatisticsContributionGraphView: NSView {
+  private let weeks: [StatisticsGraphWeek]
+  private let weekdaySymbols: [String]
+  private let accentColor: NSColor
 
   private let verticalSpacing: CGFloat = 4
   private let weekdayColumnWidth: CGFloat = 24
   private let graphSpacing: CGFloat = 10
+  private let monthRowHeight: CGFloat = 16
+  private let monthToGridGap: CGFloat = 8
+  private var toolTipDays: [StatisticsGraphDay] = []
 
-  var body: some View {
-    GeometryReader { proxy in
-      let layout = graphLayout(for: max(proxy.size.width - weekdayColumnWidth - graphSpacing, 0))
-
-      HStack(alignment: .top, spacing: graphSpacing) {
-        VStack(alignment: .trailing, spacing: layout.verticalSpacing) {
-          Color.clear.frame(height: 22)
-          ForEach(Array(weekdaySymbols.enumerated()), id: \.offset) { index, symbol in
-            Text(index.isMultiple(of: 2) ? symbol : " ")
-              .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-              .frame(height: layout.cellSize)
-          }
-        }
-
-        graphContent(layout: layout)
-          .frame(maxWidth: .infinity, alignment: .leading)
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    }
-    .frame(maxWidth: .infinity, minHeight: graphHeight, maxHeight: graphHeight, alignment: .leading)
-    .padding(.vertical, 2)
+  init(weeks: [StatisticsGraphWeek], weekdaySymbols: [String], accentColor: NSColor) {
+    self.weeks = weeks
+    self.weekdaySymbols = weekdaySymbols
+    self.accentColor = accentColor
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+    heightAnchor.constraint(equalToConstant: graphHeight).isActive = true
   }
 
-  private func graphContent(layout: ContributionGraphLayout) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      monthLabels(layout: layout).frame(maxWidth: .infinity, alignment: .leading)
-
-      HStack(alignment: .top, spacing: layout.horizontalSpacing) {
-        ForEach(weeks) { week in
-          VStack(spacing: layout.verticalSpacing) {
-            ForEach(week.days) { day in
-              RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(cellColor(for: day))
-                .frame(width: layout.cellSize, height: layout.cellSize)
-                .overlay(
-                  RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .stroke(day.isToday ? accentColor.opacity(0.4) : Color.clear, lineWidth: 1)
-                )
-                .help(tooltip(for: day))
-            }
-          }
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    .frame(width: layout.contentWidth, alignment: .leading)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.bottom, 2)
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
   }
 
-  private func monthLabels(layout: ContributionGraphLayout) -> some View {
-    HStack(spacing: layout.horizontalSpacing) {
-      ForEach(monthSegments) { segment in
-        let w = segmentWidth(for: segment, layout: layout)
-        Text(w < 28 ? "" : segment.title)
-          .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-          .lineLimit(1).frame(width: w, alignment: .leading)
+  override var isFlipped: Bool { true }
+
+  override func layout() {
+    super.layout()
+    rebuildToolTips()
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    super.draw(dirtyRect)
+    guard bounds.width > weekdayColumnWidth + graphSpacing else { return }
+
+    let layout = graphLayout(for: max(bounds.width - weekdayColumnWidth - graphSpacing, 0))
+    let gridStartX = weekdayColumnWidth + graphSpacing
+    let gridStartY = monthRowHeight + monthToGridGap
+
+    // Draw weekday labels
+    let weekdayParagraph = NSMutableParagraphStyle()
+    weekdayParagraph.alignment = .right
+    let labelAttrs: [NSAttributedString.Key: Any] = [
+      .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+      .foregroundColor: NSColor.secondaryLabelColor,
+      .paragraphStyle: weekdayParagraph,
+    ]
+    for (index, symbol) in weekdaySymbols.enumerated() where index.isMultiple(of: 2) {
+      let y = gridStartY + CGFloat(index) * (layout.cellSize + layout.verticalSpacing)
+      NSString(string: symbol).draw(
+        in: CGRect(x: 0, y: y, width: weekdayColumnWidth, height: max(14, layout.cellSize)),
+        withAttributes: labelAttrs
+      )
+    }
+
+    // Draw month labels
+    let monthParagraph = NSMutableParagraphStyle()
+    monthParagraph.alignment = .left
+    let monthAttrs: [NSAttributedString.Key: Any] = [
+      .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+      .foregroundColor: NSColor.secondaryLabelColor,
+      .paragraphStyle: monthParagraph,
+    ]
+    var monthX = gridStartX
+    for segment in monthSegments {
+      let width = segmentWidth(for: segment, layout: layout)
+      if width >= 28 {
+        NSString(string: segment.title).draw(
+          in: CGRect(x: monthX, y: 0, width: width, height: monthRowHeight),
+          withAttributes: monthAttrs
+        )
+      }
+      monthX += width + layout.horizontalSpacing
+    }
+
+    // Draw week/day cells
+    for (weekIndex, week) in weeks.enumerated() {
+      let x = gridStartX + CGFloat(weekIndex) * (layout.cellSize + layout.horizontalSpacing)
+      for (dayIndex, day) in week.days.enumerated() {
+        let y = gridStartY + CGFloat(dayIndex) * (layout.cellSize + layout.verticalSpacing)
+        let cellRect = CGRect(x: x, y: y, width: layout.cellSize, height: layout.cellSize)
+        let path = NSBezierPath(roundedRect: cellRect, xRadius: 4, yRadius: 4)
+        cellColor(for: day).setFill()
+        path.fill()
+        if day.isToday {
+          accentColor.withAlphaComponent(0.4).setStroke()
+          path.lineWidth = 1
+          path.stroke()
+        }
+      }
+    }
+  }
+
+  private func rebuildToolTips() {
+    removeAllToolTips()
+    toolTipDays.removeAll()
+    guard bounds.width > weekdayColumnWidth + graphSpacing else { return }
+
+    let layout = graphLayout(for: max(bounds.width - weekdayColumnWidth - graphSpacing, 0))
+    let gridStartX = weekdayColumnWidth + graphSpacing
+    let gridStartY = monthRowHeight + monthToGridGap
+
+    for (weekIndex, week) in weeks.enumerated() {
+      let x = gridStartX + CGFloat(weekIndex) * (layout.cellSize + layout.horizontalSpacing)
+      for (dayIndex, day) in week.days.enumerated() {
+        let y = gridStartY + CGFloat(dayIndex) * (layout.cellSize + layout.verticalSpacing)
+        let cellRect = CGRect(x: x, y: y, width: layout.cellSize, height: layout.cellSize)
+        toolTipDays.append(day)
+        addToolTip(cellRect, owner: self, userData: UnsafeMutableRawPointer(bitPattern: toolTipDays.count))
       }
     }
   }
@@ -177,14 +223,14 @@ struct StatisticsContributionGraph: View {
     }
   }
 
-  private func cellColor(for day: StatisticsGraphDay) -> Color {
-    if day.isOutsidePrimaryRange { return Color.secondary.opacity(0.04) }
+  private func cellColor(for day: StatisticsGraphDay) -> NSColor {
+    if day.isOutsidePrimaryRange { return NSColor.secondaryLabelColor.withAlphaComponent(0.04) }
     switch day.intensity {
-    case 0: return Color.secondary.opacity(0.08)
-    case 1: return accentColor.opacity(0.18)
-    case 2: return accentColor.opacity(0.34)
-    case 3: return accentColor.opacity(0.52)
-    default: return accentColor.opacity(0.78)
+    case 0: return NSColor.secondaryLabelColor.withAlphaComponent(0.08)
+    case 1: return accentColor.withAlphaComponent(0.18)
+    case 2: return accentColor.withAlphaComponent(0.34)
+    case 3: return accentColor.withAlphaComponent(0.52)
+    default: return accentColor.withAlphaComponent(0.78)
     }
   }
 
@@ -197,6 +243,14 @@ struct StatisticsContributionGraph: View {
     let dur = df.string(from: TimeInterval(b.recordedDurationMS) / 1000) ?? "0s"
     let bytes = ByteCountFormatter.string(fromByteCount: b.captureBytesProduced, countStyle: .file)
     return "\(date)\nScreenshots: \(b.screenshotCount)\nRecordings: \(b.recordingCount)\nRecorded: \(dur)\nStorage: \(bytes)"
+  }
+}
+
+extension StatisticsContributionGraphView: NSViewToolTipOwner {
+  func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+    let index = Int(bitPattern: data) - 1
+    guard toolTipDays.indices.contains(index) else { return "" }
+    return tooltip(for: toolTipDays[index])
   }
 }
 

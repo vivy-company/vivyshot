@@ -1,42 +1,142 @@
-import SwiftUI
+import AppKit
+import QuartzCore
 
-/// Preview and recording overlay for captured keystroke labels.
+/// Pure AppKit preview and recording overlay for captured keystroke labels.
 @MainActor
-struct KeystrokeOverlayGlassCapsule: View {
-  let text: String
-  let style: KeystrokeStyle
-  let size: KeystrokeSize
+final class KeystrokeOverlayGlassCapsuleView: NSView {
+  var text: String {
+    didSet { updateLabelAndLayout() }
+  }
+  var style: KeystrokeStyle {
+    didSet {
+      rebuildBackgroundIfNeeded()
+      updateLabelAndLayout()
+    }
+  }
+  var size: KeystrokeSize {
+    didSet { updateLabelAndLayout() }
+  }
   let showsResizeGrip: Bool
 
-  var body: some View {
-    GeometryReader { proxy in
-      let radius = min(proxy.size.height * 0.5, 22)
-      let fontSize = max(
-        13,
-        min(proxy.size.height * fontScale, proxy.size.width / CGFloat(max(4, text.count)) * 1.8)
-      )
+  private var backgroundView: NSView?
+  private let outerBorderLayer = CAShapeLayer()
+  private let innerBorderLayer = CAShapeLayer()
+  private let fallbackGradientLayer = CAGradientLayer()
+  private let label = NSTextField(labelWithString: "")
+  private let resizeGripView = KeystrokeResizeGripView()
 
-      ZStack(alignment: .bottomTrailing) {
-        background(radius: radius)
+  init(
+    text: String,
+    style: KeystrokeStyle,
+    size: KeystrokeSize,
+    showsResizeGrip: Bool
+  ) {
+    self.text = text
+    self.style = style
+    self.size = size
+    self.showsResizeGrip = showsResizeGrip
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.masksToBounds = false
+    layer?.shadowColor = NSColor.black.cgColor
+    layer?.shadowRadius = 10
+    layer?.shadowOffset = CGSize(width: 0, height: -4)
 
-        Text(text)
-          .font(.system(size: fontSize, weight: .semibold, design: .monospaced))
-          .foregroundStyle(.white)
-          .lineLimit(1)
-          .minimumScaleFactor(0.5)
-          .padding(.horizontal, max(14, proxy.size.height * 0.32))
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+    outerBorderLayer.fillColor = nil
+    outerBorderLayer.lineWidth = 1
+    innerBorderLayer.fillColor = nil
+    innerBorderLayer.lineWidth = 1
 
-        if showsResizeGrip {
-          ResizeGripGlyph()
-            .stroke(Color.white.opacity(style == .glass ? 0.50 : 0.34), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
-            .frame(width: 14, height: 14)
-            .padding(.trailing, 8)
-            .padding(.bottom, 7)
-        }
+    fallbackGradientLayer.startPoint = CGPoint(x: 0.5, y: 1)
+    fallbackGradientLayer.endPoint = CGPoint(x: 0.5, y: 0)
+
+    label.alignment = .center
+    label.textColor = .white
+    label.maximumNumberOfLines = 1
+    label.lineBreakMode = .byTruncatingTail
+    label.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(label)
+
+    resizeGripView.translatesAutoresizingMaskIntoConstraints = true
+    resizeGripView.isHidden = !showsResizeGrip
+    addSubview(resizeGripView)
+
+    rebuildBackgroundIfNeeded()
+    updateLabelAndLayout()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    nil
+  }
+
+  override func layout() {
+    super.layout()
+    let radius = min(bounds.height * 0.5, 22)
+
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+
+    if let backgroundView {
+      backgroundView.frame = bounds
+      if #available(macOS 26.0, *), let glassView = backgroundView as? NSGlassEffectView {
+        glassView.cornerRadius = radius
+      } else {
+        backgroundView.layer?.cornerRadius = radius
+        fallbackGradientLayer.frame = backgroundView.bounds
+        fallbackGradientLayer.cornerRadius = radius
       }
     }
-    .shadow(color: Color.black.opacity(style == .glass ? 0.24 : 0.10), radius: 10, y: 4)
+
+    outerBorderLayer.frame = bounds
+    outerBorderLayer.path = CGPath(
+      roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+      cornerWidth: radius,
+      cornerHeight: radius,
+      transform: nil
+    )
+
+    innerBorderLayer.frame = bounds
+    let innerRect = bounds.insetBy(dx: 2.5, dy: 2.5)
+    let innerRadius = max(0, radius - 2.5)
+    if innerRect.width > 0, innerRect.height > 0 {
+      innerBorderLayer.path = CGPath(
+        roundedRect: innerRect,
+        cornerWidth: innerRadius,
+        cornerHeight: innerRadius,
+        transform: nil
+      )
+    } else {
+      innerBorderLayer.path = nil
+    }
+
+    CATransaction.commit()
+
+    let horizontalPad = max(14, bounds.height * 0.32)
+    let fontSize = max(
+      13,
+      min(bounds.height * fontScale, bounds.width / CGFloat(max(4, text.count)) * 1.8)
+    )
+    label.font = .monospacedSystemFont(ofSize: fontSize, weight: .semibold)
+    label.sizeToFit()
+    let labelHeight = ceil(label.fittingSize.height)
+    label.frame = CGRect(
+      x: horizontalPad,
+      y: floor((bounds.height - labelHeight) * 0.5),
+      width: max(0, bounds.width - horizontalPad * 2),
+      height: labelHeight
+    )
+
+    resizeGripView.frame = CGRect(
+      x: bounds.width - 22,
+      y: 7,
+      width: 14,
+      height: 14
+    )
   }
 
   private var fontScale: CGFloat {
@@ -50,61 +150,93 @@ struct KeystrokeOverlayGlassCapsule: View {
     }
   }
 
-  @ViewBuilder
-  private func background(radius: CGFloat) -> some View {
-    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+  private func rebuildBackgroundIfNeeded() {
+    backgroundView?.removeFromSuperview()
+    backgroundView = nil
+    outerBorderLayer.removeFromSuperlayer()
+    innerBorderLayer.removeFromSuperlayer()
+    fallbackGradientLayer.removeFromSuperlayer()
+
+    layer?.shadowOpacity = style == .glass ? 0.24 : 0.10
+
+    let bg: NSView
     switch style {
     case .compact:
-      shape
-        .fill(Color.black.opacity(0.78))
-        .overlay(shape.stroke(Color.white.opacity(0.16), lineWidth: 1))
+      let solid = NSView()
+      solid.wantsLayer = true
+      solid.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.78).cgColor
+      solid.layer?.masksToBounds = true
+      bg = solid
+      outerBorderLayer.strokeColor = NSColor.white.withAlphaComponent(0.16).cgColor
+      innerBorderLayer.strokeColor = nil
+
     case .glass:
       if #available(macOS 26.0, *) {
-        let glass = showsResizeGrip
-          ? Glass.regular.tint(Color.white.opacity(0.08)).interactive()
-          : Glass.regular.tint(Color.white.opacity(0.08))
-        GlassEffectContainer(spacing: 0) {
-          shape
-            .fill(Color.white.opacity(0.001))
-            .glassEffect(glass, in: shape)
-            .overlay(shape.stroke(Color.white.opacity(0.46), lineWidth: 1))
-            .overlay(
-              shape
-                .inset(by: 2.5)
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
-            )
+        let glass = NSGlassEffectView()
+        glass.style = .regular
+        glass.tintColor = NSColor.white.withAlphaComponent(0.08)
+        if #available(macOS 27.0, *) {
+          glass.effectIsInteractive = showsResizeGrip
         }
+        bg = glass
+        outerBorderLayer.strokeColor = NSColor.white.withAlphaComponent(0.46).cgColor
+        innerBorderLayer.strokeColor = NSColor.white.withAlphaComponent(0.12).cgColor
       } else {
-        ZStack {
-          shape.fill(.ultraThinMaterial)
-          shape.fill(
-            LinearGradient(
-              colors: [
-                Color.white.opacity(0.30),
-                Color.accentColor.opacity(0.18),
-                Color.black.opacity(0.28)
-              ],
-              startPoint: .top,
-              endPoint: .bottom
-            )
-          )
-          shape.stroke(Color.white.opacity(0.40), lineWidth: 1)
-          shape
-            .inset(by: 2.5)
-            .stroke(Color.white.opacity(0.10), lineWidth: 1)
-        }
+        let effect = NSVisualEffectView()
+        effect.blendingMode = .withinWindow
+        effect.material = .hudWindow
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.masksToBounds = true
+        fallbackGradientLayer.colors = [
+          NSColor.white.withAlphaComponent(0.30).cgColor,
+          NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor,
+          NSColor.black.withAlphaComponent(0.28).cgColor,
+        ]
+        effect.layer?.addSublayer(fallbackGradientLayer)
+        bg = effect
+        outerBorderLayer.strokeColor = NSColor.white.withAlphaComponent(0.40).cgColor
+        innerBorderLayer.strokeColor = NSColor.white.withAlphaComponent(0.10).cgColor
       }
     }
+
+    bg.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(bg, positioned: .below, relativeTo: label)
+    backgroundView = bg
+    layer?.addSublayer(outerBorderLayer)
+    if innerBorderLayer.strokeColor != nil {
+      layer?.addSublayer(innerBorderLayer)
+    }
+
+    resizeGripView.strokeAlpha = style == .glass ? 0.50 : 0.34
+    needsLayout = true
+  }
+
+  private func updateLabelAndLayout() {
+    label.stringValue = text
+    needsLayout = true
   }
 }
 
-private struct ResizeGripGlyph: Shape {
-  func path(in rect: CGRect) -> Path {
-    var path = Path()
+private final class KeystrokeResizeGripView: NSView {
+  var strokeAlpha: CGFloat = 0.5 {
+    didSet { needsDisplay = true }
+  }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    nil
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    super.draw(dirtyRect)
+    let path = NSBezierPath()
+    path.lineCapStyle = .round
+    path.lineWidth = 1.2
     for offset in stride(from: CGFloat(4), through: CGFloat(12), by: CGFloat(4)) {
-      path.move(to: CGPoint(x: rect.maxX - offset, y: rect.maxY))
-      path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - offset))
+      path.move(to: CGPoint(x: bounds.maxX - offset, y: bounds.minY))
+      path.line(to: CGPoint(x: bounds.maxX, y: bounds.minY + offset))
     }
-    return path
+    NSColor.white.withAlphaComponent(strokeAlpha).setStroke()
+    path.stroke()
   }
 }

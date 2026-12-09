@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 enum RecordingOverlaySettingsPreviewKind: String {
   case webcam

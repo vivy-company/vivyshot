@@ -1,29 +1,27 @@
 import AppKit
-import SwiftUI
 
 @MainActor
 extension RegionSelectionView {
-  func makeToolbarView(glassNamespace: Namespace.ID) -> AnyView {
+  func makeToolbarView() -> NSView {
     if mode == .editing, selectedCaptureType == .video {
       if recordingActive {
-        return AnyView(makeRecordingControlBar(glassNamespace: glassNamespace))
+        return makeRecordingControlBar()
       }
-      return AnyView(makeCaptureVideoToolbar(glassNamespace: glassNamespace))
+      return makeCaptureVideoToolbar()
     }
-    return AnyView(makeScreenshotToolbar(glassNamespace: glassNamespace))
+    return makeScreenshotToolbar()
   }
 
-  func makeScreenshotToolbar(glassNamespace: Namespace.ID? = nil) -> CaptureAnnotationToolbar {
-    CaptureAnnotationToolbar(
+  func makeScreenshotToolbar() -> CaptureAnnotationToolbarView {
+    CaptureAnnotationToolbarView(
       modeSelectionState: captureModeSelectionState,
-      glassNamespace: glassNamespace,
       usesExternalGlassSurface: true,
       selectedTool: currentTool,
       toolOrder: settings.visibleTools,
-      selectedColor: Color(annotationColor),
+      selectedColor: annotationColor,
       stitchState: stitchToolbarState(),
       mainAction: settings.screenshotMainAction,
-      accentColor: Color(settings.toolbarAccentColor),
+      accentColor: settings.toolbarAccentColor,
       onAction: { [weak self] action in
         self?.handleAnnotationToolbarAction(action)
       }
@@ -97,9 +95,8 @@ extension RegionSelectionView {
     refreshToolbar(animated: true)
   }
 
-  func setAnnotationColor(_ color: Color) {
-    let nsColor = NSColor(color)
-    guard let rgb = nsColor.usingColorSpace(.deviceRGB) else {
+  func setAnnotationColor(_ color: NSColor) {
+    guard let rgb = color.usingColorSpace(.deviceRGB) else {
       return
     }
     annotationColor = rgb
@@ -110,7 +107,8 @@ extension RegionSelectionView {
     if animated, mode == .editing {
       toolbarFrameAnimationPending = true
     }
-    toolbarRefresh.refresh(animated: animated)
+    toolbarContentHost.setToolbarView(makeToolbarView(), animated: animated)
+    toolbarHost.invalidateIntrinsicContentSize()
     needsLayout = true
     refreshGlassHosts()
   }

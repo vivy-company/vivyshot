@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 func paywallComparisonRows(localizer: AppLocalizer) -> [ComparisonFeature] {
   let paidRowsBeforeExportScale = PaidFeature.paywallComparisonOrder

@@ -1,5 +1,4 @@
-import Charts
-import SwiftUI
+import AppKit
 
 enum StatisticsOverviewMetric: String, CaseIterable, Identifiable, Hashable {
   case screenshots
@@ -112,139 +111,281 @@ enum StatisticsOverviewMetric: String, CaseIterable, Identifiable, Hashable {
   }
 }
 
-struct StatisticsMetricDetailPanel: View {
-  let metric: StatisticsOverviewMetric
-  let dashboardData: StatisticsDashboard
-  let selectedRange: StatisticsGraphRange
-  let accentColor: Color
-  @ObservedObject private var localizer = AppLocalizer.shared
-
-  private var bounds: StatisticsGraphBounds {
-    statisticsGraphBounds(for: selectedRange, dashboardData: dashboardData)
-  }
-
-  private var points: [StatisticsMetricDetailPoint] {
-    let calendar = Calendar.autoupdatingCurrent
-    let byKey = Dictionary(uniqueKeysWithValues: dashboardData.dailyBuckets.map { ($0.day.yyyyMMdd, $0) })
-    var results: [StatisticsMetricDetailPoint] = []
-    var current = bounds.startDate
-    while current <= bounds.endDate {
-      let key = StatisticsFormatting.dayKey(for: current, calendar: calendar)
-      let value = byKey[key].map(metric.value(for:)) ?? 0
-      results.append(StatisticsMetricDetailPoint(date: current, value: value))
-      current = calendar.date(byAdding: .day, value: 1, to: current) ?? current.addingTimeInterval(86_400)
-      if results.count > 5_000 { break }
-    }
-    return results
-  }
-
-  private var hasData: Bool { points.contains { $0.value > 0 } }
-  private var totalValue: Double { points.reduce(0) { $0 + $1.value } }
-  private var activeDays: Int { points.reduce(into: 0) { if $1.value > 0 { $0 += 1 } } }
-  private var peakPoint: StatisticsMetricDetailPoint? {
-    points.filter { $0.value > 0 }.max { $0.value < $1.value }
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      if hasData {
-        StatisticsMetricDetailChart(metric: metric, points: points, accentColor: accentColor)
-
-        StatisticsMetricDetailSummaryRow(
-          totalTitle: metric.totalLabel,
-          totalValue: metric.formatValue(totalValue),
-          activeDays: activeDays.formatted(),
-          peakTitle: metric.peakLabel,
-          peakValue: peakPoint.map { metric.peakSummary(for: $0) } ?? localized("No activity yet")
-        )
-      } else {
-        ContentUnavailableView {
-          Label(localized("No data in this range"), systemImage: metric.systemImage)
-        } description: {
-          Text(localized("Try a wider range or create a few more captures to build this chart."))
-        }
-        .frame(maxWidth: .infinity).padding(.vertical, 18)
-      }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-
-  private func localized(_ value: String.LocalizationValue) -> String {
-    localizer.string(value)
-  }
-}
-
 struct StatisticsMetricDetailPoint: Identifiable {
   let date: Date
   let value: Double
   var id: Date { date }
 }
 
-private struct StatisticsMetricDetailChart: View {
-  let metric: StatisticsOverviewMetric
-  let points: [StatisticsMetricDetailPoint]
-  let accentColor: Color
+@MainActor
+final class StatisticsMetricDetailPanelView: NSView {
+  init(
+    metric: StatisticsOverviewMetric,
+    dashboardData: StatisticsDashboard,
+    selectedRange: StatisticsGraphRange,
+    accentColor: NSColor,
+    localizer: AppLocalizer
+  ) {
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
 
-  var body: some View {
-    Chart(points) { point in
-      BarMark(
-        x: .value("Day", point.date, unit: .day),
-        y: .value(metric.title, point.value)
+    let bounds = statisticsGraphBounds(for: selectedRange, dashboardData: dashboardData)
+    let calendar = Calendar.autoupdatingCurrent
+    let byKey = Dictionary(uniqueKeysWithValues: dashboardData.dailyBuckets.map { ($0.day.yyyyMMdd, $0) })
+    var points: [StatisticsMetricDetailPoint] = []
+    var current = bounds.startDate
+    while current <= bounds.endDate {
+      let key = StatisticsFormatting.dayKey(for: current, calendar: calendar)
+      let value = byKey[key].map(metric.value(for:)) ?? 0
+      points.append(StatisticsMetricDetailPoint(date: current, value: value))
+      current = calendar.date(byAdding: .day, value: 1, to: current) ?? current.addingTimeInterval(86_400)
+      if points.count > 5_000 { break }
+    }
+
+    let hasData = points.contains { $0.value > 0 }
+    let stack = NSStackView()
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 12
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+
+    if hasData {
+      let chartView = StatisticsMetricDetailChartView(metric: metric, points: points, accentColor: accentColor)
+      stack.addArrangedSubview(chartView)
+      chartView.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+      let totalValue = points.reduce(0) { $0 + $1.value }
+      let activeDays = points.reduce(into: 0) { if $1.value > 0 { $0 += 1 } }
+      let peakPoint = points.filter { $0.value > 0 }.max { $0.value < $1.value }
+
+      let summaryRow = Self.makeSummaryRow(
+        totalTitle: metric.totalLabel,
+        totalValue: metric.formatValue(totalValue),
+        activeDays: activeDays.formatted(),
+        peakTitle: metric.peakLabel,
+        peakValue: peakPoint.map { metric.peakSummary(for: $0) } ?? localizer.string("No activity yet")
       )
-      .foregroundStyle(accentColor.gradient)
-      .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+      stack.addArrangedSubview(summaryRow)
+      summaryRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    } else {
+      let empty = AppKitUI.makeContentUnavailableView(
+        symbol: metric.systemImage,
+        title: localizer.string("No data in this range"),
+        description: localizer.string("Try a wider range or create a few more captures to build this chart.")
+      )
+      stack.addArrangedSubview(empty)
+      empty.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
     }
-    .chartXAxis {
-      AxisMarks(values: .stride(by: .month)) { _ in
-        AxisGridLine().foregroundStyle(.quaternary)
-        AxisValueLabel(format: .dateTime.month(.abbreviated))
-      }
-    }
-    .chartYAxis {
-      AxisMarks(position: .leading) { value in
-        AxisGridLine().foregroundStyle(.quaternary)
-        AxisTick()
-        if let y = value.as(Double.self) {
-          AxisValueLabel(metric.formatYAxisValue(y))
-        }
-      }
-    }
-    .chartPlotStyle { plot in
-      plot
-        .background(Color.secondary.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-    .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 180)
+
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+      stack.topAnchor.constraint(equalTo: topAnchor),
+      stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  private static func makeSummaryRow(
+    totalTitle: String,
+    totalValue: String,
+    activeDays: String,
+    peakTitle: String,
+    peakValue: String
+  ) -> NSView {
+    let row = NSStackView(views: [
+      makeSummaryPill(title: totalTitle, value: totalValue),
+      makeSummaryPill(title: "Active Days", value: activeDays),
+      makeSummaryPill(title: peakTitle, value: peakValue),
+    ])
+    row.orientation = .horizontal
+    row.alignment = .top
+    row.distribution = .fillEqually
+    row.spacing = 12
+    row.translatesAutoresizingMaskIntoConstraints = false
+    return row
+  }
+
+  private static func makeSummaryPill(title: String, value: String) -> NSView {
+    let card = AppKitCardView(
+      cornerRadius: 10,
+      borderWidth: 0,
+      fillColor: { NSColor.secondaryLabelColor.withAlphaComponent(0.08) },
+      borderColor: { .clear }
+    )
+    card.translatesAutoresizingMaskIntoConstraints = false
+
+    let stack = NSStackView(views: [
+      AppKitUI.makeLabel(title, font: .systemFont(ofSize: 11, weight: .medium), color: .secondaryLabelColor),
+      AppKitUI.makeWrappingLabel(value, font: .systemFont(ofSize: 11), color: .labelColor),
+    ])
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 2
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+      stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+      stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+      stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+    ])
+    return card
   }
 }
 
-private struct StatisticsMetricDetailSummaryRow: View {
-  let totalTitle: String
-  let totalValue: String
-  let activeDays: String
-  let peakTitle: String
-  let peakValue: String
+/// Pure AppKit / CoreGraphics bar chart for metric detail drilldowns.
+@MainActor
+private final class StatisticsMetricDetailChartView: NSView {
+  private let metric: StatisticsOverviewMetric
+  private let points: [StatisticsMetricDetailPoint]
+  private let accentColor: NSColor
 
-  var body: some View {
-    HStack(spacing: 12) {
-      summaryPill(title: totalTitle, value: totalValue)
-      summaryPill(title: "Active Days", value: activeDays)
-      summaryPill(title: peakTitle, value: peakValue)
-    }
+  private let leftAxisWidth: CGFloat = 52
+  private let bottomAxisHeight: CGFloat = 20
+  private let topPadding: CGFloat = 10
+  private let rightPadding: CGFloat = 8
+
+  init(metric: StatisticsOverviewMetric, points: [StatisticsMetricDetailPoint], accentColor: NSColor) {
+    self.metric = metric
+    self.points = points
+    self.accentColor = accentColor
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+    heightAnchor.constraint(equalToConstant: 180).isActive = true
   }
 
-  private func summaryPill(title: String, value: String) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text(title).font(.caption.weight(.medium))
-      Text(value).font(.caption).foregroundStyle(.primary)
-        .fixedSize(horizontal: false, vertical: true)
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    super.draw(dirtyRect)
+    guard bounds.width > leftAxisWidth + rightPadding + 10,
+          bounds.height > bottomAxisHeight + topPadding + 10,
+          !points.isEmpty
+    else {
+      return
     }
-    .padding(.horizontal, 10)
-    .padding(.vertical, 8)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(
-      RoundedRectangle(cornerRadius: 10, style: .continuous)
-        .fill(Color.secondary.opacity(0.08))
+
+    let plotRect = CGRect(
+      x: leftAxisWidth,
+      y: bottomAxisHeight,
+      width: bounds.width - leftAxisWidth - rightPadding,
+      height: bounds.height - bottomAxisHeight - topPadding
     )
+
+    // Plot area background
+    let plotPath = NSBezierPath(roundedRect: plotRect, xRadius: 10, yRadius: 10)
+    NSColor.secondaryLabelColor.withAlphaComponent(0.05).setFill()
+    plotPath.fill()
+
+    let maxValue = max(points.map(\.value).max() ?? 0, 1)
+    let tickCount = 4
+    let yParagraph = NSMutableParagraphStyle()
+    yParagraph.alignment = .right
+    let axisAttrs: [NSAttributedString.Key: Any] = [
+      .font: NSFont.systemFont(ofSize: 10),
+      .foregroundColor: NSColor.secondaryLabelColor,
+      .paragraphStyle: yParagraph,
+    ]
+
+    // Horizontal gridlines and Y-axis labels
+    let gridColor = NSColor.quaternaryLabelColor
+    for i in 0...tickCount {
+      let fraction = CGFloat(i) / CGFloat(tickCount)
+      let y = plotRect.minY + plotRect.height * fraction
+      let tickValue = maxValue * Double(fraction)
+
+      if i > 0 && i < tickCount {
+        gridColor.setStroke()
+        let line = NSBezierPath()
+        line.lineWidth = 0.5
+        line.move(to: CGPoint(x: plotRect.minX, y: y))
+        line.line(to: CGPoint(x: plotRect.maxX, y: y))
+        line.stroke()
+      }
+
+      let labelText = metric.formatYAxisValue(tickValue)
+      NSString(string: labelText).draw(
+        in: CGRect(x: 0, y: y - 6, width: leftAxisWidth - 6, height: 13),
+        withAttributes: axisAttrs
+      )
+    }
+
+    // Month vertical gridlines & X-axis labels
+    let calendar = Calendar.autoupdatingCurrent
+    let monthFormatter = DateFormatter()
+    monthFormatter.locale = .autoupdatingCurrent
+    monthFormatter.dateFormat = "MMM"
+    let xParagraph = NSMutableParagraphStyle()
+    xParagraph.alignment = .left
+    let xAttrs: [NSAttributedString.Key: Any] = [
+      .font: NSFont.systemFont(ofSize: 10),
+      .foregroundColor: NSColor.secondaryLabelColor,
+      .paragraphStyle: xParagraph,
+    ]
+
+    let count = CGFloat(points.count)
+    let slotWidth = plotRect.width / max(1, count)
+    var lastMonth: Int?
+    var lastLabelMaxX: CGFloat = -.infinity
+
+    for (index, point) in points.enumerated() {
+      let month = calendar.component(.month, from: point.date)
+      if month != lastMonth {
+        lastMonth = month
+        let x = plotRect.minX + CGFloat(index) * slotWidth
+        if index > 0 {
+          gridColor.setStroke()
+          let line = NSBezierPath()
+          line.lineWidth = 0.5
+          line.move(to: CGPoint(x: x, y: plotRect.minY))
+          line.line(to: CGPoint(x: x, y: plotRect.maxY))
+          line.stroke()
+        }
+        if x >= lastLabelMaxX + 4 {
+          let label = monthFormatter.string(from: point.date)
+          NSString(string: label).draw(
+            in: CGRect(x: x, y: 2, width: 36, height: 14),
+            withAttributes: xAttrs
+          )
+          lastLabelMaxX = x + 32
+        }
+      }
+    }
+
+    // Bars clipped to plot area
+    NSGraphicsContext.saveGraphicsState()
+    plotPath.addClip()
+
+    let barWidth = max(1.5, slotWidth * 0.72)
+    let barOffset = (slotWidth - barWidth) * 0.5
+    let gradient = NSGradient(
+      starting: accentColor.withAlphaComponent(0.95),
+      ending: accentColor.withAlphaComponent(0.65)
+    )
+
+    for (index, point) in points.enumerated() where point.value > 0 {
+      let height = max(2, plotRect.height * CGFloat(point.value / maxValue))
+      let x = plotRect.minX + CGFloat(index) * slotWidth + barOffset
+      let barRect = CGRect(x: x, y: plotRect.minY, width: barWidth, height: height)
+      let barPath = NSBezierPath(roundedRect: barRect, xRadius: min(3, barWidth * 0.5), yRadius: min(3, barWidth * 0.5))
+      if let gradient {
+        gradient.draw(in: barPath, angle: -90)
+      } else {
+        accentColor.setFill()
+        barPath.fill()
+      }
+    }
+
+    NSGraphicsContext.restoreGraphicsState()
   }
 }

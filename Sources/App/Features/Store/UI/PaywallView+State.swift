@@ -1,8 +1,8 @@
+import AppKit
 import StoreKit
-import SwiftUI
 
 @MainActor
-extension PaywallView {
+extension PaywallViewController {
   var successTitle: String {
     storeManager.lastPurchasedProductID == StoreProducts.supporter
       ? localized("You are now a supporter")
@@ -88,14 +88,13 @@ extension PaywallView {
   func handlePurchaseStateChange(_ newState: PurchaseState) {
     switch newState {
     case .purchased:
-      withAnimation(.easeInOut(duration: 0.3)) {
-        showSuccess = true
-      }
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-        dismissPaywall()
+      showSuccess = true
+      updateSuccessOverlay()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+        self?.dismissPaywall()
       }
     case .failed(let message):
-      alertInfo = AlertInfo(
+      presentAlert(
         title: localized("Purchase Failed"),
         message: message,
         isRestore: false
@@ -108,7 +107,7 @@ extension PaywallView {
   func handleRestoreStateChange(_ newState: RestoreState) {
     switch newState {
     case .restored(let hasAccess):
-      alertInfo = AlertInfo(
+      presentAlert(
         title: localized("Restore Purchases"),
         message: hasAccess
           ? localized("Your purchases have been restored.")
@@ -116,7 +115,7 @@ extension PaywallView {
         isRestore: true
       )
     case .failed(let message):
-      alertInfo = AlertInfo(
+      presentAlert(
         title: localized("Restore Failed"),
         message: message,
         isRestore: true

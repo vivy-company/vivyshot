@@ -2,7 +2,6 @@ import AppKit
 import AVFoundation
 import CoreGraphics
 import CoreMedia
-import SwiftUI
 import UniformTypeIdentifiers
 
 struct PostRecordingSaveRequest {
@@ -63,78 +62,94 @@ enum PostRecordingExportProgress {
 }
 
 @MainActor
-private final class PostRecordingExportProgressState: ObservableObject {
-  @Published var title: String
-  @Published var phase: String
-  @Published var filename: String
-  @Published var fraction: Double?
+private final class PostRecordingExportProgressView: NSView {
+  private let titleLabel: NSTextField
+  private let filenameLabel: NSTextField
+  private let progressBar = NSProgressIndicator()
+  private let phaseLabel: NSTextField
 
-  init(title: String, phase: String, filename: String, fraction: Double? = nil) {
-    self.title = title
-    self.phase = phase
-    self.filename = filename
-    self.fraction = fraction
+  init(title: String, filename: String, phase: String) {
+    titleLabel = AppKitUI.makeLabel(title, font: .systemFont(ofSize: 13.5, weight: .semibold), color: .labelColor)
+    filenameLabel = AppKitUI.makeLabel(filename, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
+    filenameLabel.lineBreakMode = .byTruncatingMiddle
+    phaseLabel = AppKitUI.makeLabel(phase, font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+
+    super.init(frame: CGRect(x: 0, y: 0, width: 380, height: 126))
+
+    progressBar.style = .bar
+    progressBar.minValue = 0
+    progressBar.maxValue = 1
+    progressBar.isIndeterminate = true
+    progressBar.startAnimation(nil)
+    progressBar.translatesAutoresizingMaskIntoConstraints = false
+
+    let headerStack = NSStackView(views: [titleLabel, filenameLabel])
+    headerStack.orientation = .vertical
+    headerStack.alignment = .leading
+    headerStack.spacing = 4
+    headerStack.translatesAutoresizingMaskIntoConstraints = false
+
+    let rootStack = NSStackView(views: [headerStack, progressBar, phaseLabel])
+    rootStack.orientation = .vertical
+    rootStack.alignment = .leading
+    rootStack.spacing = 12
+    rootStack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(rootStack)
+
+    NSLayoutConstraint.activate([
+      widthAnchor.constraint(equalToConstant: 380),
+      rootStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+      rootStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+      rootStack.topAnchor.constraint(equalTo: topAnchor, constant: 20),
+      rootStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -20),
+      headerStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+      progressBar.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
   }
 
   func update(_ progress: PostRecordingExportProgressUpdate) {
-    phase = progress.phase
-    fraction = progress.fraction.map { min(1, max(0, $0)) }
-  }
-}
-
-private struct PostRecordingExportProgressView: View {
-  @ObservedObject var state: PostRecordingExportProgressState
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(state.title)
-          .font(.headline)
-        Text(state.filename)
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .truncationMode(.middle)
+    phaseLabel.stringValue = progress.phase
+    if let fraction = progress.fraction {
+      let clamped = min(1, max(0, fraction))
+      if progressBar.isIndeterminate {
+        progressBar.stopAnimation(nil)
+        progressBar.isIndeterminate = false
       }
-
-      if let fraction = state.fraction {
-        ProgressView(value: fraction)
-      } else {
-        ProgressView()
-          .progressViewStyle(.linear)
-      }
-
-      Text(state.phase)
-        .font(.caption)
-        .foregroundStyle(.secondary)
+      progressBar.doubleValue = clamped
+    } else if !progressBar.isIndeterminate {
+      progressBar.isIndeterminate = true
+      progressBar.startAnimation(nil)
     }
-    .padding(20)
-    .frame(width: 380)
   }
 }
 
 @MainActor
 private final class PostRecordingExportProgressPanel: NSWindowController {
-  private let progressState: PostRecordingExportProgressState
+  private let progressView: PostRecordingExportProgressView
   private var dockPresenceReason: AppDockPresenceReason {
     .postRecordingExportProgress(ObjectIdentifier(self))
   }
 
   init(title: String, filename: String) {
-    progressState = PostRecordingExportProgressState(
+    progressView = PostRecordingExportProgressView(
       title: title,
-      phase: String(localized: "Preparing...", bundle: AppLocalizer.shared.bundle),
-      filename: filename
+      filename: filename,
+      phase: String(localized: "Preparing...", bundle: AppLocalizer.shared.bundle)
     )
 
     let panel = NSPanel(
-      contentRect: CGRect(x: 0, y: 0, width: 380, height: 140),
+      contentRect: CGRect(x: 0, y: 0, width: 380, height: 126),
       styleMask: [.titled],
       backing: .buffered,
       defer: false
     )
     panel.title = title
-    panel.contentView = NSHostingView(rootView: PostRecordingExportProgressView(state: progressState))
+    panel.contentView = progressView
     panel.isReleasedWhenClosed = false
     panel.level = .floating
     panel.collectionBehavior.insert([.moveToActiveSpace, .fullScreenAuxiliary])
@@ -157,7 +172,7 @@ private final class PostRecordingExportProgressPanel: NSWindowController {
   }
 
   func update(_ progress: PostRecordingExportProgressUpdate) {
-    progressState.update(progress)
+    progressView.update(progress)
   }
 }
 

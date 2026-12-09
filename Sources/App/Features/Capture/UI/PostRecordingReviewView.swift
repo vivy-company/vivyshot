@@ -1,11 +1,15 @@
 import AppKit
-import SwiftUI
+import Combine
 
-struct PostRecordingActionView: View {
-  let project: PostRecordingProject
-  @ObservedObject var reviewState: PostRecordingReviewState
-  let thumbnail: NSImage?
-  @StateObject private var playbackState = PostRecordingPreviewPlaybackState()
+@MainActor
+final class PostRecordingActionView: NSView {
+  private let project: PostRecordingProject
+  private let reviewState: PostRecordingReviewState
+  private let playbackState = PostRecordingPreviewPlaybackState()
+
+  private var playerPreview: PostRecordingPlayerPreviewView?
+  private var overlayLayer: PostRecordingOverlayPreviewLayerView?
+  private var cancellables: Set<AnyCancellable> = []
 
   init(
     project: PostRecordingProject,
@@ -14,58 +18,110 @@ struct PostRecordingActionView: View {
   ) {
     self.project = project
     self.reviewState = reviewState
-    self.thumbnail = thumbnail
-  }
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.backgroundColor = NSColor.black.cgColor
 
-  var body: some View {
-    ZStack {
-      Color.black
+    if FileManager.default.fileExists(atPath: project.inputURL.path) {
+      let videoStage = NSView()
+      videoStage.translatesAutoresizingMaskIntoConstraints = false
+      videoStage.wantsLayer = true
+      videoStage.layer?.backgroundColor = NSColor.black.cgColor
 
-      if FileManager.default.fileExists(atPath: project.inputURL.path) {
-        VStack(spacing: 0) {
-          ZStack {
-            PostRecordingPlayerPreview(
-              url: project.inputURL,
-              playbackState: playbackState,
-              isMuted: !reviewState.editState.isOutputAudioEnabled
-            )
+      let playerView = PostRecordingPlayerPreviewView(
+        url: project.inputURL,
+        playbackState: playbackState,
+        isMuted: !reviewState.editState.isOutputAudioEnabled
+      )
+      self.playerPreview = playerView
 
-            PostRecordingOverlayPreviewLayer(
-              project: project,
-              playbackState: playbackState
-            )
-          }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      let overlayView = PostRecordingOverlayPreviewLayerView(
+        project: project,
+        playbackState: playbackState
+      )
+      self.overlayLayer = overlayView
 
-          PostRecordingPlaybackControls(
-            reviewState: reviewState,
-            playbackState: playbackState
-          )
-        }
-        .onAppear {
-          playbackState.configure(
-            durationSeconds: project.durationSeconds,
-            exportState: reviewState.exportState()
-          )
-        }
-        .onChange(of: reviewState.editState) { _, newValue in
-          playbackState.configure(
-            durationSeconds: project.durationSeconds,
+      videoStage.addSubview(playerView)
+      videoStage.addSubview(overlayView)
+
+      let controlsView = PostRecordingPlaybackControlsView(
+        reviewState: reviewState,
+        playbackState: playbackState
+      )
+
+      addSubview(videoStage)
+      addSubview(controlsView)
+
+      NSLayoutConstraint.activate([
+        videoStage.leadingAnchor.constraint(equalTo: leadingAnchor),
+        videoStage.trailingAnchor.constraint(equalTo: trailingAnchor),
+        videoStage.topAnchor.constraint(equalTo: topAnchor),
+        videoStage.bottomAnchor.constraint(equalTo: controlsView.topAnchor),
+
+        playerView.leadingAnchor.constraint(equalTo: videoStage.leadingAnchor),
+        playerView.trailingAnchor.constraint(equalTo: videoStage.trailingAnchor),
+        playerView.topAnchor.constraint(equalTo: videoStage.topAnchor),
+        playerView.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor),
+
+        overlayView.leadingAnchor.constraint(equalTo: videoStage.leadingAnchor),
+        overlayView.trailingAnchor.constraint(equalTo: videoStage.trailingAnchor),
+        overlayView.topAnchor.constraint(equalTo: videoStage.topAnchor),
+        overlayView.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor),
+
+        controlsView.leadingAnchor.constraint(equalTo: leadingAnchor),
+        controlsView.trailingAnchor.constraint(equalTo: trailingAnchor),
+        controlsView.bottomAnchor.constraint(equalTo: bottomAnchor),
+      ])
+
+      playbackState.configure(
+        durationSeconds: project.durationSeconds,
+        exportState: reviewState.exportState()
+      )
+
+      reviewState.$editState
+        .receive(on: RunLoop.main)
+        .sink { [weak self] newValue in
+          guard let self else { return }
+          self.playerPreview?.updateMuted(!newValue.isOutputAudioEnabled)
+          self.playbackState.configure(
+            durationSeconds: self.project.durationSeconds,
             exportState: newValue.exportState
           )
         }
-      } else if let thumbnail {
-        Image(nsImage: thumbnail)
-          .resizable()
-          .aspectRatio(contentMode: .fit)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else {
-        Image(systemName: "film")
-          .font(.system(size: 34, weight: .semibold))
-          .foregroundStyle(.white.opacity(0.7))
-      }
+        .store(in: &cancellables)
+    } else if let thumbnail {
+      let imageView = NSImageView(image: thumbnail)
+      imageView.imageScaling = .scaleProportionallyUpOrDown
+      imageView.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(imageView)
+      NSLayoutConstraint.activate([
+        imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+        imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+        imageView.topAnchor.constraint(equalTo: topAnchor),
+        imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+      ])
+    } else {
+      let icon = AppKitUI.makeSymbolImageView(
+        "film",
+        pointSize: 34,
+        weight: .semibold,
+        tintColor: NSColor.white.withAlphaComponent(0.7)
+      )
+      addSubview(icon)
+      NSLayoutConstraint.activate([
+        icon.centerXAnchor.constraint(equalTo: centerXAnchor),
+        icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+      ])
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(Color.black)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  func tearDown() {
+    playerPreview?.tearDown()
+    overlayLayer?.tearDown()
   }
 }

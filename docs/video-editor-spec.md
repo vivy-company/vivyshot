@@ -178,7 +178,7 @@ Swift domain code owns:
 5. Export plan derivation.
 6. Project persistence.
 
-SwiftUI/AppKit code owns:
+AppKit code owns:
 
 1. macOS windows and presentation.
 2. Playback preview and input handling.
