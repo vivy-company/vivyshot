@@ -1004,6 +1004,102 @@ final class AppTests: XCTestCase {
     XCTAssertEqual(service.registerCallCount, 1)
   }
 
+  @MainActor
+  func testCustomToolbarButtonsSupportAccessibilityPerformPressAndRespectDisabledState() {
+    var iconPressCount = 0
+    let iconButton = HoverTooltipIconButton(
+      symbol: "stop.fill",
+      help: "Stop",
+      isSelected: false,
+      isDisabled: false
+    ) {
+      iconPressCount += 1
+    }
+    XCTAssertTrue(iconButton.accessibilityPerformPress())
+    XCTAssertEqual(iconPressCount, 1)
+
+    iconButton.isDisabled = true
+    XCTAssertFalse(iconButton.accessibilityPerformPress())
+    XCTAssertEqual(iconPressCount, 1)
+
+    var circlePressCount = 0
+    let circleButton = HoverTooltipCircleModeButton(
+      symbol: "camera",
+      help: "Mode",
+      isSelected: false,
+      isDisabled: false
+    ) {
+      circlePressCount += 1
+    }
+    XCTAssertTrue(circleButton.accessibilityPerformPress())
+    XCTAssertEqual(circlePressCount, 1)
+
+    circleButton.isDisabled = true
+    XCTAssertFalse(circleButton.accessibilityPerformPress())
+    XCTAssertEqual(circlePressCount, 1)
+
+    var circularPressCount = 0
+    let circularButton = CircularToolbarActionButton(
+      symbol: "record.circle.fill",
+      pointSize: 13,
+      accentColor: .controlAccentColor,
+      help: "Record",
+      isDisabled: false
+    ) {
+      circularPressCount += 1
+    }
+    XCTAssertTrue(circularButton.accessibilityPerformPress())
+    XCTAssertEqual(circularPressCount, 1)
+
+    let disabledCircular = CircularToolbarActionButton(
+      symbol: "record.circle.fill",
+      pointSize: 13,
+      accentColor: .controlAccentColor,
+      help: "Record",
+      isDisabled: true
+    ) {
+      circularPressCount += 1
+    }
+    XCTAssertFalse(disabledCircular.accessibilityPerformPress())
+    XCTAssertEqual(circularPressCount, 1)
+  }
+
+  @MainActor
+  func testSettingsGeneralTabPreservesActiveShortcutFieldWhenRecordingStarts() throws {
+    let suiteName = "vivyshot-shortcut-recording-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    let launchAtLogin = LaunchAtLoginController(
+      service: StubLaunchAtLoginService(status: .notRegistered),
+      localizer: AppLocalizer.shared
+    )
+    let tab = SettingsGeneralTabViewController(
+      settings: settings,
+      localizer: AppLocalizer.shared,
+      launchAtLoginController: launchAtLogin
+    )
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 600, height: 600),
+      styleMask: [.titled, .closable],
+      backing: .buffered,
+      defer: false
+    )
+    window.contentViewController = tab
+
+    let field = try XCTUnwrap(tab.shortcutField)
+    field.isRecording = true
+
+    XCTAssertTrue(tab.isRecordingShortcut)
+    XCTAssertTrue(field.isRecording)
+    XCTAssertTrue(tab.shortcutField === field)
+    XCTAssertTrue(window.firstResponder === field)
+    XCTAssertEqual(tab.recordShortcutButton?.title, AppLocalizer.shared.string("Stop"))
+  }
+
   private func makeSolidImage(width: Int, height: Int, color: NSColor = .systemBlue) -> CGImage? {
     guard
       let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),

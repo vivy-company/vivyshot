@@ -264,6 +264,11 @@ private final class CaptureTypeSidebarButton: NSView {
     }
   }
 
+  override func accessibilityPerformPress() -> Bool {
+    onAction()
+    return true
+  }
+
   private func updateAppearance() {
     let config = NSImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
     iconView.image = NSImage(systemSymbolName: type.symbolName, accessibilityDescription: toolTip)?

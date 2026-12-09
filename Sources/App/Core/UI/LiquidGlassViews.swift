@@ -364,11 +364,21 @@ final class HoverTooltipCircleModeButton: NSView {
     }
     let local = convert(event.locationInWindow, from: nil)
     if bounds.contains(local) {
-      if #available(macOS 14.0, *) {
-        imageView.addSymbolEffect(.bounce)
-      }
-      onAction()
+      triggerAction()
     }
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    guard !isDisabled else { return false }
+    triggerAction()
+    return true
+  }
+
+  private func triggerAction() {
+    if #available(macOS 14.0, *) {
+      imageView.addSymbolEffect(.bounce)
+    }
+    onAction()
   }
 
   private func updateAppearance() {
@@ -608,11 +618,21 @@ final class HoverTooltipIconButton: NSView {
     }
     let local = convert(event.locationInWindow, from: nil)
     if bounds.contains(local) {
-      if #available(macOS 14.0, *) {
-        imageView.addSymbolEffect(.bounce)
-      }
-      onAction()
+      triggerAction()
     }
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    guard !isDisabled else { return false }
+    triggerAction()
+    return true
+  }
+
+  private func triggerAction() {
+    if #available(macOS 14.0, *) {
+      imageView.addSymbolEffect(.bounce)
+    }
+    onAction()
   }
 
   private func updateAppearance() {
@@ -833,6 +853,7 @@ final class GroupedFormSectionView: NSView {
   private let cardView: AppKitCardView
   private let rowsStack = NSStackView()
   private var rowViews: [NSView] = []
+  private(set) var footerLabel: NSTextField?
 
   init(
     headerTitle: String? = nil,
@@ -907,6 +928,7 @@ final class GroupedFormSectionView: NSView {
         font: .systemFont(ofSize: 11),
         color: .secondaryLabelColor
       )
+      self.footerLabel = footerLabel
       let wrapper = NSView()
       wrapper.translatesAutoresizingMaskIntoConstraints = false
       wrapper.addSubview(footerLabel)

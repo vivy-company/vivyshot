@@ -254,6 +254,11 @@ private final class CountdownMenuButtonView: NSView {
       stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
       stack.centerYAnchor.constraint(equalTo: centerYAnchor),
     ])
+
+    setAccessibilityElement(true)
+    setAccessibilityRole(.popUpButton)
+    setAccessibilityLabel("Countdown: \(countdown.title)")
+    setAccessibilityEnabled(!isDisabled)
   }
 
   @available(*, unavailable)
@@ -289,6 +294,16 @@ private final class CountdownMenuButtonView: NSView {
     if bounds.contains(local) {
       presentMenu()
     }
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    guard !isDisabled else { return false }
+    presentMenu()
+    return true
+  }
+
+  override func accessibilityPerformShowMenu() -> Bool {
+    accessibilityPerformPress()
   }
 
   private func presentMenu() {

@@ -248,6 +248,7 @@ final class CircularToolbarActionButton: NSView {
     setAccessibilityElement(true)
     setAccessibilityRole(.button)
     setAccessibilityLabel(help)
+    setAccessibilityEnabled(!isDisabled)
   }
 
   @available(*, unavailable)
@@ -288,5 +289,11 @@ final class CircularToolbarActionButton: NSView {
     if bounds.contains(local) {
       onAction()
     }
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    guard !isDisabled else { return false }
+    onAction()
+    return true
   }
 }

@@ -4,8 +4,10 @@ import Combine
 @MainActor
 final class SettingsGeneralTabViewController: SettingsFormTabViewController {
   private let launchAtLoginController: LaunchAtLoginController
-  private var isRecordingShortcut = false
-  private weak var shortcutField: ShortcutRecorderTextField?
+  private(set) var isRecordingShortcut = false
+  private(set) weak var shortcutField: ShortcutRecorderTextField?
+  private(set) weak var recordShortcutButton: NSButton?
+  private(set) weak var shortcutFooterLabel: NSTextField?
 
   init(
     settings: AppSettings,
@@ -14,6 +16,11 @@ final class SettingsGeneralTabViewController: SettingsFormTabViewController {
   ) {
     self.launchAtLoginController = launchAtLoginController
     super.init(settings: settings, localizer: localizer)
+  }
+
+  override func rebuildSections() {
+    shortcutField?.onRecordingChange = nil
+    super.rebuildSections()
   }
 
   override func observeCommonChanges() {
@@ -95,13 +102,13 @@ final class SettingsGeneralTabViewController: SettingsFormTabViewController {
     field.onRecordingChange = { [weak self] active in
       guard let self, self.isRecordingShortcut != active else { return }
       self.isRecordingShortcut = active
-      self.rebuildSections()
+      self.updateShortcutRecordingControls()
     }
     shortcutField = field
 
     if isRecordingShortcut {
       DispatchQueue.main.async { [weak field] in
-        guard let field else { return }
+        guard let field, field.window != nil else { return }
         field.isRecording = true
         field.window?.makeFirstResponder(field)
       }
@@ -111,14 +118,14 @@ final class SettingsGeneralTabViewController: SettingsFormTabViewController {
 
     let recordButton = ClosureButton(title: localized(isRecordingShortcut ? "Stop" : "Record")) { [weak self] in
       guard let self else { return }
-      self.isRecordingShortcut.toggle()
-      self.rebuildSections()
+      self.setShortcutRecordingActive(!self.isRecordingShortcut)
     }
     recordButton.bezelColor = isRecordingShortcut ? .systemRed : .controlAccentColor
+    recordShortcutButton = recordButton
 
     let resetButton = ClosureButton(title: localized("Reset")) { [weak self] in
       guard let self else { return }
-      self.isRecordingShortcut = false
+      self.setShortcutRecordingActive(false)
       self.settings.resetCaptureShortcut()
     }
 
@@ -128,17 +135,39 @@ final class SettingsGeneralTabViewController: SettingsFormTabViewController {
     buttonsRow.spacing = 8
     buttonsRow.translatesAutoresizingMaskIntoConstraints = false
 
-    let footer = localized(
+    let section = GroupedFormSectionView(
+      headerTitle: localized("Capture Shortcut"),
+      footerText: shortcutFooterText,
+      rows: [fieldRow, buttonsRow]
+    )
+    shortcutFooterLabel = section.footerLabel
+    return section
+  }
+
+  private var shortcutFooterText: String {
+    localized(
       isRecordingShortcut
         ? "Press the shortcut you want to use now. Esc cancels."
         : "Used to start capture from anywhere. Hold Command, Shift, Option, or Control while pressing a key."
     )
+  }
 
-    return GroupedFormSectionView(
-      headerTitle: localized("Capture Shortcut"),
-      footerText: footer,
-      rows: [fieldRow, buttonsRow]
-    )
+  private func setShortcutRecordingActive(_ active: Bool) {
+    isRecordingShortcut = active
+    if let field = shortcutField {
+      if field.isRecording != active {
+        field.isRecording = active
+      } else if active {
+        field.window?.makeFirstResponder(field)
+      }
+    }
+    updateShortcutRecordingControls()
+  }
+
+  private func updateShortcutRecordingControls() {
+    recordShortcutButton?.title = localized(isRecordingShortcut ? "Stop" : "Record")
+    recordShortcutButton?.bezelColor = isRecordingShortcut ? .systemRed : .controlAccentColor
+    shortcutFooterLabel?.stringValue = shortcutFooterText
   }
 
   private func makeCaptureDefaultsSection() -> NSView {

@@ -164,6 +164,7 @@ final class PlanSelectionCardView: NSView {
     setAccessibilityElement(true)
     setAccessibilityRole(.radioButton)
     setAccessibilityLabel("\(plan.title(localizer: localizer)), \(priceText)")
+    setAccessibilityValue(isSelected as NSNumber)
   }
 
   @available(*, unavailable)
@@ -176,6 +177,11 @@ final class PlanSelectionCardView: NSView {
     if bounds.contains(local) {
       onSelect()
     }
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    onSelect()
+    return true
   }
 }
 

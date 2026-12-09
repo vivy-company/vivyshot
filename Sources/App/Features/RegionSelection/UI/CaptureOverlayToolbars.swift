@@ -229,6 +229,7 @@ final class RecordingSourceMenuButtonView: NSView {
     setAccessibilityElement(true)
     setAccessibilityRole(.popUpButton)
     setAccessibilityLabel(title)
+    setAccessibilityEnabled(!(isDisabled || isLocked))
   }
 
   @available(*, unavailable)
@@ -264,6 +265,16 @@ final class RecordingSourceMenuButtonView: NSView {
     if bounds.contains(local) {
       presentMenu()
     }
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    guard !isDisabled, !isLocked else { return false }
+    presentMenu()
+    return true
+  }
+
+  override func accessibilityPerformShowMenu() -> Bool {
+    accessibilityPerformPress()
   }
 
   private func presentMenu() {

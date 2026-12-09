@@ -125,4 +125,9 @@ final class AboutLinkRowView: NSView {
       NSWorkspace.shared.open(url)
     }
   }
+
+  override func accessibilityPerformPress() -> Bool {
+    NSWorkspace.shared.open(url)
+    return true
+  }
 }
