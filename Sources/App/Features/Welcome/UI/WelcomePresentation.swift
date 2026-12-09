@@ -328,9 +328,9 @@ private final class WelcomeViewController: NSViewController {
   private func makeShortcutHero() -> NSView {
     let card = AppKitCardView(
       cornerRadius: 16,
-      borderWidth: 1,
-      fillColor: { NSColor.controlBackgroundColor },
-      borderColor: { NSColor.labelColor.withAlphaComponent(0.08) }
+      borderWidth: 0.5,
+      fillColor: { NSColor.quaternarySystemFill },
+      borderColor: { NSColor.separatorColor }
     )
     card.translatesAutoresizingMaskIntoConstraints = false
 

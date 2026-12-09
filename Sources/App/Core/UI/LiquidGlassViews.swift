@@ -818,15 +818,28 @@ final class AppKitCardView: NSView {
 }
 
 final class HairlineDividerView: NSView {
-  private let colorProvider: () -> NSColor
+  private let colorProvider: (() -> NSColor)?
 
-  init(color: @escaping () -> NSColor = { NSColor.separatorColor.withAlphaComponent(0.65) }) {
+  init(color: (() -> NSColor)? = nil) {
     self.colorProvider = color
     super.init(frame: .zero)
-    wantsLayer = true
     translatesAutoresizingMaskIntoConstraints = false
-    heightAnchor.constraint(equalToConstant: 1).isActive = true
-    applyColor()
+    if color == nil {
+      let separator = NSBox()
+      separator.boxType = .separator
+      separator.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(separator)
+      NSLayoutConstraint.activate([
+        separator.leadingAnchor.constraint(equalTo: leadingAnchor),
+        separator.trailingAnchor.constraint(equalTo: trailingAnchor),
+        separator.topAnchor.constraint(equalTo: topAnchor),
+        separator.bottomAnchor.constraint(equalTo: bottomAnchor),
+      ])
+    } else {
+      wantsLayer = true
+      heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+      applyColor()
+    }
   }
 
   @available(*, unavailable)
@@ -840,17 +853,18 @@ final class HairlineDividerView: NSView {
   }
 
   private func applyColor() {
+    guard let colorProvider else { return }
     effectiveAppearance.performAsCurrentDrawingAppearance {
       layer?.backgroundColor = colorProvider().cgColor
     }
   }
 }
 
-/// Native macOS grouped-settings section with optional header, rounded card of divider-separated rows, and optional footer.
+/// Native macOS grouped-settings section backed by `NSBox(.primary)` and `NSBox(.separator)`.
 @MainActor
 final class GroupedFormSectionView: NSView {
   private let outerStack = NSStackView()
-  private let cardView: AppKitCardView
+  private let boxView = NSBox()
   private let rowsStack = NSStackView()
   private var rowViews: [NSView] = []
   private(set) var footerLabel: NSTextField?
@@ -860,15 +874,9 @@ final class GroupedFormSectionView: NSView {
     headerView: NSView? = nil,
     footerText: String? = nil,
     rows: [NSView] = [],
-    rowHorizontalInset: CGFloat = 14,
-    rowVerticalInset: CGFloat = 10
+    rowHorizontalInset: CGFloat = 12,
+    rowVerticalInset: CGFloat = 9
   ) {
-    cardView = AppKitCardView(
-      cornerRadius: 10,
-      borderWidth: 0.5,
-      fillColor: { NSColor.controlBackgroundColor },
-      borderColor: { NSColor.labelColor.withAlphaComponent(0.10) }
-    )
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
 
@@ -879,9 +887,18 @@ final class GroupedFormSectionView: NSView {
     addSubview(outerStack)
 
     if let headerView {
+      let wrapper = NSView()
+      wrapper.translatesAutoresizingMaskIntoConstraints = false
       headerView.translatesAutoresizingMaskIntoConstraints = false
-      outerStack.addArrangedSubview(headerView)
-      headerView.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+      wrapper.addSubview(headerView)
+      NSLayoutConstraint.activate([
+        headerView.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 10),
+        headerView.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -10),
+        headerView.topAnchor.constraint(equalTo: wrapper.topAnchor),
+        headerView.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+      ])
+      outerStack.addArrangedSubview(wrapper)
+      wrapper.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
     } else if let headerTitle {
       let headerLabel = AppKitUI.makeLabel(
         headerTitle,
@@ -892,8 +909,8 @@ final class GroupedFormSectionView: NSView {
       wrapper.translatesAutoresizingMaskIntoConstraints = false
       wrapper.addSubview(headerLabel)
       NSLayoutConstraint.activate([
-        headerLabel.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 4),
-        headerLabel.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -4),
+        headerLabel.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 10),
+        headerLabel.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -10),
         headerLabel.topAnchor.constraint(equalTo: wrapper.topAnchor),
         headerLabel.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
       ])
@@ -901,22 +918,28 @@ final class GroupedFormSectionView: NSView {
       wrapper.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
     }
 
-    cardView.translatesAutoresizingMaskIntoConstraints = false
+    boxView.boxType = .primary
+    boxView.titlePosition = .noTitle
+    boxView.contentViewMargins = .zero
+    boxView.translatesAutoresizingMaskIntoConstraints = false
+
     rowsStack.orientation = .vertical
     rowsStack.alignment = .leading
     rowsStack.spacing = 0
     rowsStack.translatesAutoresizingMaskIntoConstraints = false
-    cardView.addSubview(rowsStack)
 
-    NSLayoutConstraint.activate([
-      rowsStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-      rowsStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-      rowsStack.topAnchor.constraint(equalTo: cardView.topAnchor),
-      rowsStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
-    ])
+    if let boxContent = boxView.contentView {
+      boxContent.addSubview(rowsStack)
+      NSLayoutConstraint.activate([
+        rowsStack.leadingAnchor.constraint(equalTo: boxContent.leadingAnchor),
+        rowsStack.trailingAnchor.constraint(equalTo: boxContent.trailingAnchor),
+        rowsStack.topAnchor.constraint(equalTo: boxContent.topAnchor),
+        rowsStack.bottomAnchor.constraint(equalTo: boxContent.bottomAnchor),
+      ])
+    }
 
-    outerStack.addArrangedSubview(cardView)
-    cardView.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+    outerStack.addArrangedSubview(boxView)
+    boxView.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
 
     for row in rows {
       addRow(row, horizontalInset: rowHorizontalInset, verticalInset: rowVerticalInset)
@@ -933,8 +956,8 @@ final class GroupedFormSectionView: NSView {
       wrapper.translatesAutoresizingMaskIntoConstraints = false
       wrapper.addSubview(footerLabel)
       NSLayoutConstraint.activate([
-        footerLabel.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 4),
-        footerLabel.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -4),
+        footerLabel.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 10),
+        footerLabel.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -10),
         footerLabel.topAnchor.constraint(equalTo: wrapper.topAnchor),
         footerLabel.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
       ])
@@ -955,7 +978,7 @@ final class GroupedFormSectionView: NSView {
     nil
   }
 
-  func addRow(_ row: NSView, horizontalInset: CGFloat = 14, verticalInset: CGFloat = 10) {
+  func addRow(_ row: NSView, horizontalInset: CGFloat = 12, verticalInset: CGFloat = 9) {
     if !rowViews.isEmpty {
       let dividerContainer = NSView()
       dividerContainer.translatesAutoresizingMaskIntoConstraints = false

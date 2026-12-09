@@ -93,7 +93,7 @@ final class SettingsToolbarReorderListView<Tool: SettingsToolbarTool>: NSView, N
     tableView.selectionHighlightStyle = .none
     tableView.intercellSpacing = NSSize(width: 0, height: 1)
     tableView.gridStyleMask = .solidHorizontalGridLineMask
-    tableView.gridColor = NSColor.separatorColor.withAlphaComponent(0.35)
+    tableView.gridColor = .separatorColor
     tableView.rowHeight = rowHeightValue
     tableView.style = .plain
     tableView.usesAutomaticRowHeights = false

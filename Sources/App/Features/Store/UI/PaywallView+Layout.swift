@@ -120,7 +120,7 @@ extension PaywallViewController {
       subview.removeFromSuperview()
     }
 
-    let topDivider = HairlineDividerView(color: { NSColor.separatorColor.withAlphaComponent(0.55) })
+    let topDivider = HairlineDividerView()
     footerContainer.addSubview(topDivider)
 
     let stack = NSStackView()

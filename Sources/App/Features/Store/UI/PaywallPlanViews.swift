@@ -224,9 +224,9 @@ final class NativeSectionCardView: NSView {
 }
 
 var paywallCardFillColor: NSColor {
-  NSColor.controlBackgroundColor
+  NSColor.quaternarySystemFill
 }
 
 var paywallCardBorderColor: NSColor {
-  NSColor.labelColor.withAlphaComponent(0.16)
+  NSColor.separatorColor
 }
