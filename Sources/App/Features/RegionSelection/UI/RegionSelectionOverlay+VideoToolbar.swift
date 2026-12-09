@@ -1,12 +1,10 @@
 import AppKit
-import SwiftUI
 
 @MainActor
 extension RegionSelectionView {
-  func makeCaptureVideoToolbar(glassNamespace: Namespace.ID? = nil) -> CaptureVideoToolbar {
-    CaptureVideoToolbar(
+  func makeCaptureVideoToolbar() -> CaptureVideoToolbarView {
+    CaptureVideoToolbarView(
       modeSelectionState: captureModeSelectionState,
-      glassNamespace: glassNamespace,
       usesExternalGlassSurface: true,
       state: captureVideoToolbarState,
       onAction: { [weak self] action in
@@ -30,7 +28,7 @@ extension RegionSelectionView {
       webcamSources: webcamSourceOptions,
       toolOrder: availableRecordingTools,
       lockedTools: lockedRecordingTools,
-      accentColor: Color(settings.toolbarAccentColor),
+      accentColor: settings.toolbarAccentColor,
       isRecordingActive: recordingActive,
       isRecordingPending: recordingStartPending,
       countdown: settings.recordingCountdown

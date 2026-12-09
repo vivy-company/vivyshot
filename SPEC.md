@@ -55,7 +55,7 @@ Runtime dependencies should stay native by default.
 
 Apple frameworks:
 
-- `SwiftUI` and `AppKit` for UI and windowing
+- `AppKit` for UI and windowing
 - `ScreenCaptureKit` for screenshot capture and recording
 - `AVFoundation` for media playback, writing, and export
 - `CoreGraphics` for permission checks, geometry, and image interop

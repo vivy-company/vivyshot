@@ -2,9 +2,9 @@ import AppKit
 import AVFoundation
 import AVKit
 import CoreMedia
-import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor
 final class RecordingHUDController: NSWindowController {
   private let recordSystemAudio: Bool
   private let recordMicrophone: Bool
@@ -13,7 +13,7 @@ final class RecordingHUDController: NSWindowController {
   private var startedAt = Date()
   private var elapsedSeconds = 0
   private var anchorRect: CGRect = .zero
-  private var hostingView: NSHostingView<RecordingFloatingBar>?
+  private var barView: RecordingFloatingBarView?
 
   init(
     recordSystemAudio: Bool,
@@ -83,14 +83,7 @@ final class RecordingHUDController: NSWindowController {
     guard let panel = window as? NSPanel else {
       return
     }
-    let host = NSHostingView(rootView: makeBarView())
-    panel.contentView = host
-    hostingView = host
-    refreshHUD()
-  }
-
-  private func makeBarView() -> RecordingFloatingBar {
-    RecordingFloatingBar(
+    let view = RecordingFloatingBarView(
       elapsedSeconds: elapsedSeconds,
       recordSystemAudio: recordSystemAudio,
       recordMicrophone: recordMicrophone,
@@ -98,17 +91,20 @@ final class RecordingHUDController: NSWindowController {
         self?.onStop()
       }
     )
+    panel.contentView = view
+    barView = view
+    refreshHUD()
   }
 
   private func refreshHUD() {
     elapsedSeconds = max(0, Int(Date().timeIntervalSince(startedAt)))
-    guard let panel = window as? NSPanel, let hostingView else {
+    guard let panel = window as? NSPanel, let barView else {
       return
     }
-    hostingView.rootView = makeBarView()
-    hostingView.layoutSubtreeIfNeeded()
-    let size = preferredPanelSize(for: hostingView.fittingSize)
-    hostingView.frame = CGRect(origin: .zero, size: size)
+    barView.updateElapsedSeconds(elapsedSeconds)
+    barView.layoutSubtreeIfNeeded()
+    let size = preferredPanelSize(for: barView.fittingSize)
+    barView.frame = CGRect(origin: .zero, size: size)
     panel.setContentSize(size)
     if !anchorRect.isEmpty {
       positionPanel(panel, near: anchorRect)
@@ -139,5 +135,3 @@ final class RecordingHUDController: NSWindowController {
     )
   }
 }
-
-// MARK: - Post-Recording Action Dialog

@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import SwiftUI
 
 /// Objects composed once at app launch and passed through the app shell.
 @MainActor
@@ -62,6 +61,7 @@ final class AppEnvironment: ObservableObject {
       storeManager: storeManager,
       statisticsStore: statisticsStore,
       welcomeStateStore: welcomeStateStore,
+      launchAtLoginController: launchAtLoginController,
       toastPresenter: toastPresenter
     )
     let presentPaywall = { [windowPresenter] in
@@ -130,6 +130,10 @@ final class AppRouter {
 
   func presentPaywall() {
     windowPresenter.presentPaywall()
+  }
+
+  func presentSettings() {
+    windowPresenter.presentSettings()
   }
 
   func presentWelcome() {

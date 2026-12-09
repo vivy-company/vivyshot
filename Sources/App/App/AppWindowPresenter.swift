@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// Owns app-level windows that are reachable from multiple features.
 @MainActor
@@ -9,9 +8,21 @@ final class AppWindowPresenter {
   private let storeManager: StoreManager
   private let statisticsStore: StatisticsStore
   private let welcomeStateStore: WelcomeStateStore
+  private let launchAtLoginController: LaunchAtLoginController
   private let paywallWindowController: PaywallWindowController
   private let welcomeWindowController: WelcomeWindowController
   private let statisticsWindowController: StatisticsWindowController
+  private lazy var settingsWindowController = SettingsWindowController(
+    settings: settings,
+    localizer: localizer,
+    storeManager: storeManager,
+    statisticsStore: statisticsStore,
+    launchAtLoginController: launchAtLoginController,
+    presentPaywall: { [weak self] in
+      self?.presentPaywall()
+    },
+    previewActions: settingsPreviewActions
+  )
   private let captureTransitionPreviewCoordinator: CaptureTransitionPreviewCoordinator
   private let recordingOverlaySettingsPreviewCoordinator = RecordingOverlaySettingsPreviewCoordinator()
 
@@ -21,6 +32,7 @@ final class AppWindowPresenter {
     storeManager: StoreManager,
     statisticsStore: StatisticsStore,
     welcomeStateStore: WelcomeStateStore,
+    launchAtLoginController: LaunchAtLoginController,
     toastPresenter: ToastPresenting
   ) {
     self.settings = settings
@@ -28,6 +40,7 @@ final class AppWindowPresenter {
     self.storeManager = storeManager
     self.statisticsStore = statisticsStore
     self.welcomeStateStore = welcomeStateStore
+    self.launchAtLoginController = launchAtLoginController
     let paywallWindowController = PaywallWindowController(
       localizer: localizer,
       storeManager: storeManager
@@ -79,11 +92,18 @@ final class AppWindowPresenter {
     paywallWindowController.close()
   }
 
+  func presentSettings() {
+    settingsWindowController.show()
+  }
+
   func presentWelcome(
     onStartCapture: @escaping () -> Void = {}
   ) {
     welcomeWindowController.show(
-      onStartCapture: onStartCapture
+      onStartCapture: onStartCapture,
+      onOpenSettings: { [weak self] in
+        self?.presentSettings()
+      }
     )
   }
 

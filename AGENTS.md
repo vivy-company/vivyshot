@@ -7,7 +7,8 @@ Build VivyShot as a Swift-first, native macOS screen capture and editing app.
 ## Product Goals
 
 - Keep VivyShot focused on macOS.
-- Use Swift, SwiftUI, AppKit, ScreenCaptureKit, AVFoundation, and other Apple frameworks directly.
+- Use Swift, AppKit, ScreenCaptureKit, AVFoundation, and other Apple frameworks directly.
+- Build all UI with AppKit only; do not use SwiftUI.
 - Keep capture, annotation, recording, review, export, settings, and store behavior owned by the macOS app.
 - Do not plan for non-macOS surfaces, alternate-language cores, generated native bridges, or stable C integration layers.
 
@@ -25,6 +26,7 @@ Build VivyShot as a Swift-first, native macOS screen capture and editing app.
 ## Agent Working Rules
 
 - Keep repo messaging aligned with the Swift-only macOS direction above.
+- Use AppKit only for all UI, windows, menus, toolbars, controls, and overlays. Do not import `SwiftUI` or `Charts`, add SwiftUI views/modifiers/scenes, or embed views with `NSHostingView`/`NSHostingController`.
 - Do not introduce alternate-language core, generated bridge, or future non-macOS platform claims unless explicitly requested.
 - Prefer direct Apple framework integration over proxy layers for native capture, recording, editing, and export behavior.
 - Keep CI, governance, legal docs, README copy, and website copy consistent with the macOS-only product strategy.

@@ -1,13 +1,27 @@
 import AppKit
-import SwiftUI
 
-/// AppKit lifecycle adapter for menu-bar activation, UI-test presentation, and crash shutdown state.
+/// AppKit lifecycle delegate for menu-bar activation, main menu, UI-test presentation, and crash shutdown state.
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-  @MainActor
   var environment: AppEnvironment?
   private var uiTestWindow: NSWindow?
 
+  init(environment: AppEnvironment? = nil) {
+    self.environment = environment
+    super.init()
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
+    configureMainMenu()
+
+    if let environment {
+      environment.statusController.installMenuBarItem(
+        storeManager: environment.storeManager,
+        localizer: environment.localizer,
+        router: environment.router
+      )
+    }
+
     if UITestRuntime.isEnabled {
       NSApp.setActivationPolicy(.regular)
       NSApp.activate(ignoringOtherApps: true)
@@ -38,7 +52,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     return false
   }
 
-  @MainActor
+  @objc
+  private func openSettingsFromMainMenu(_ sender: Any?) {
+    environment?.router.presentSettings()
+  }
+
+  private func configureMainMenu() {
+    let mainMenu = NSMenu()
+
+    let appMenuItem = NSMenuItem()
+    let appMenu = NSMenu(title: "VivyShot")
+    let settingsItem = NSMenuItem(
+      title: AppLocalizer.shared.string("Settings…"),
+      action: #selector(openSettingsFromMainMenu(_:)),
+      keyEquivalent: ","
+    )
+    settingsItem.target = self
+    appMenu.addItem(settingsItem)
+    appMenu.addItem(.separator())
+    appMenu.addItem(NSMenuItem(
+      title: AppLocalizer.shared.string("Quit VivyShot"),
+      action: #selector(NSApplication.terminate(_:)),
+      keyEquivalent: "q"
+    ))
+    appMenuItem.submenu = appMenu
+    mainMenu.addItem(appMenuItem)
+
+    let editMenuItem = NSMenuItem()
+    let editMenu = NSMenu(title: "Edit")
+    editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+    editMenu.addItem(NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z"))
+    editMenu.addItem(.separator())
+    editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+    editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+    editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+    editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+    editMenuItem.submenu = editMenu
+    mainMenu.addItem(editMenuItem)
+
+    let windowMenuItem = NSMenuItem()
+    let windowMenu = NSMenu(title: "Window")
+    windowMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+    windowMenu.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+    windowMenuItem.submenu = windowMenu
+    mainMenu.addItem(windowMenuItem)
+
+    NSApp.mainMenu = mainMenu
+  }
+
   private func presentUITestHarnessWindowIfNeeded() {
     guard let statusController = environment?.statusController else {
       return
@@ -53,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     window.center()
     window.title = "VivyShot UI Test Harness"
     window.isReleasedWhenClosed = false
-    window.contentView = NSHostingView(rootView: UITestHarnessView(statusController: statusController))
+    window.contentView = UITestHarnessView(statusController: statusController)
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
     uiTestWindow = window

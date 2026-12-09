@@ -64,8 +64,8 @@ extension RegionSelectionView {
     canvasView.delegate = self
   }
 
-  func makeCaptureTypeSidebar() -> CaptureTypeSidebar {
-    CaptureTypeSidebar(
+  func makeCaptureTypeSidebar() -> CaptureTypeSidebarView {
+    CaptureTypeSidebarView(
       selectedType: selectedCaptureType,
       usesExternalGlassSurface: true,
       onSelectType: { [weak self] type in
@@ -75,12 +75,14 @@ extension RegionSelectionView {
   }
 
   func refreshSelectingHint() {
-    selectingHintHost.rootView = CaptureHintGlassCard(selectedType: selectedCaptureType, usesExternalGlassSurface: true)
+    selectingHintHost.contentView.update(selectedType: selectedCaptureType)
+    selectingHintHost.invalidateIntrinsicContentSize()
     needsLayout = true
   }
 
   func refreshCaptureTypeSidebar() {
-    captureTypeHost.rootView = makeCaptureTypeSidebar()
+    captureTypeHost.contentView.update(selectedType: selectedCaptureType, animated: true)
+    captureTypeHost.invalidateIntrinsicContentSize()
     needsLayout = true
   }
 

@@ -1,245 +1,292 @@
 import AppKit
-import SwiftUI
 
 @MainActor
-struct CaptureAnnotationToolbar: View {
-  @ObservedObject var modeSelectionState: CaptureModeSelectionState
-  var glassNamespace: Namespace.ID? = nil
-  var usesExternalGlassSurface = false
-  let selectedTool: AnnotationTool
-  let toolOrder: [AnnotationTool]
-  let selectedColor: Color
-  let stitchState: StitchToolbarState?
-  let mainAction: ScreenshotMainAction
-  let accentColor: Color
-  let onAction: (CaptureAnnotationToolbarAction) -> Void
+final class CaptureAnnotationToolbarView: DraggableToolbarView {
+  private let container: FloatingGlassContainerView
 
-  @Namespace private var modeSelectionNamespace
+  init(
+    modeSelectionState: CaptureModeSelectionState,
+    usesExternalGlassSurface: Bool = false,
+    selectedTool: AnnotationTool,
+    toolOrder: [AnnotationTool],
+    selectedColor: NSColor,
+    stitchState: StitchToolbarState?,
+    mainAction: ScreenshotMainAction,
+    accentColor: NSColor,
+    onAction: @escaping (CaptureAnnotationToolbarAction) -> Void
+  ) {
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 4
+    row.translatesAutoresizingMaskIntoConstraints = false
 
-  private var visualSelectedCaptureMode: CaptureMode {
-    modeSelectionState.selectedMode
-  }
-
-  var body: some View {
-    toolbarContent
-      .floatingCapsuleGlassSurface(
-        usesExternalSurface: usesExternalGlassSurface,
-        glassNamespace: glassNamespace,
-        glassID: "region-selection-toolbar-shell"
+    func makeIconButton(
+      symbol: String,
+      help: String,
+      isSelected: Bool = false,
+      isDisabled: Bool = false,
+      action: @escaping () -> Void
+    ) -> NSView {
+      let btn = HoverTooltipIconButton(
+        symbol: symbol,
+        help: help,
+        isSelected: isSelected,
+        isDisabled: isDisabled,
+        size: CGSize(width: 26, height: 24),
+        cornerRadius: 7,
+        tintOverride: isSelected ? accentColor : toolbarNeutralForeground,
+        action: action
       )
-    .fixedSize()
-    .contentShape(Rectangle())
-    .highPriorityGesture(dragGesture, including: .subviews)
-  }
+      btn.translatesAutoresizingMaskIntoConstraints = false
+      NSLayoutConstraint.activate([
+        btn.widthAnchor.constraint(equalToConstant: 26),
+        btn.heightAnchor.constraint(equalToConstant: 24),
+      ])
+      return btn
+    }
 
-  private var closeCaptureButton: some View {
-    toolbarIconButton(symbol: "xmark.circle.fill", help: "Exit capture (Esc)") {
+    // Close button
+    row.addArrangedSubview(makeIconButton(symbol: "xmark.circle.fill", help: "Exit capture (Esc)") {
       onAction(.closeCapture)
-    }
-  }
+    })
+    row.addArrangedSubview(ToolbarSeparatorView())
 
-  private var toolbarContent: some View {
-    HStack(spacing: 4) {
-      closeCaptureButton
-      separator
-      captureModeButtons
-      separator
-      colorPickerButton
-
-      separator
-
-      HStack(spacing: 1) {
-        ForEach(Array(toolOrder.enumerated()), id: \.element.id) { index, tool in
-          toolbarIconButton(
-            symbol: tool.symbolName,
-            help: toolHelp(tool, index: index),
-            isSelected: selectedTool == tool
-          ) {
-            onAction(.selectTool(tool))
-          }
-        }
+    // Mode buttons
+    let modeButtons = CaptureModeButtonsView(
+      modeSelectionState: modeSelectionState,
+      accentColor: accentColor,
+      onSelectMode: { mode in
+        onAction(.selectCaptureMode(mode))
       }
-
-      separator
-
-      HStack(spacing: 1) {
-        toolbarIconButton(symbol: "arrow.uturn.backward", help: "Undo (⌘Z)") { onAction(.undo) }
-        toolbarIconButton(symbol: "arrow.uturn.forward", help: "Redo (⇧⌘Z)") { onAction(.redo) }
-        toolbarIconButton(symbol: "doc.on.doc", help: "Copy (⌘C)") { onAction(.copy) }
-        toolbarIconButton(symbol: "square.and.arrow.down", help: "Save (⌘S)") { onAction(.save) }
-      }
-
-      if let stitchState {
-        separator
-        HStack(spacing: 1) {
-          toolbarIconButton(
-            symbol: stitchState.isRecordingActive ? "stop.circle.fill" : "record.circle",
-            help: stitchState.isRecordingActive ? "Stop scrolling capture (⌘N)" : "Start scrolling capture (⌘N)"
-          ) {
-            onAction(.addStitchSegment)
-          }
-          if stitchState.canReset {
-            toolbarIconButton(
-              symbol: "arrow.counterclockwise",
-              help: "Reset stitch (⌘R)",
-              isDisabled: stitchState.isCaptureInProgress || stitchState.isRecordingActive
-            ) {
-              onAction(.resetStitch)
-            }
-          }
-        }
-      }
-
-      separator
-
-      mainActionButton
-    }
-  }
-
-  private var captureModeButtons: some View {
-    ZStack(alignment: .leading) {
-      captureModeSelectionBackground
-
-      HStack(spacing: 2) {
-        ForEach(CaptureMode.allCases) { mode in
-          captureModeIconButton(mode)
-        }
-      }
-    }
-    .frame(height: 34)
-  }
-
-  @ViewBuilder
-  private var captureModeSelectionBackground: some View {
-    let itemSize: CGFloat = 34
-    let spacing: CGFloat = 2
-    let selectedIndex = CaptureMode.allCases.firstIndex(of: visualSelectedCaptureMode) ?? 0
-    let xOffset = CGFloat(selectedIndex) * (itemSize + spacing)
-
-    if #available(macOS 26.0, *) {
-      Circle()
-        .fill(Color.accentColor.opacity(0.07))
-        .overlay(
-          Circle()
-            .stroke(Color.accentColor.opacity(0.24), lineWidth: 1)
-        )
-        .frame(width: itemSize, height: itemSize)
-        .offset(x: xOffset)
-        .animation(.smooth(duration: 0.22), value: visualSelectedCaptureMode)
-        .allowsHitTesting(false)
-    } else {
-      Circle()
-        .fill(Color.white.opacity(0.18))
-        .overlay(
-          Circle()
-            .stroke(Color.white.opacity(0.28), lineWidth: 1)
-        )
-        .frame(width: itemSize, height: itemSize)
-        .offset(x: xOffset)
-        .animation(.easeOut(duration: 0.18), value: visualSelectedCaptureMode)
-        .allowsHitTesting(false)
-    }
-  }
-
-  private var separator: some View {
-    Rectangle()
-      .fill(Color.white.opacity(0.18))
-      .frame(width: 1, height: 20)
-  }
-
-  private var colorPickerButton: some View {
-    NativeColorWell(
-      color: Binding(
-        get: {
-          NSColor(selectedColor).usingColorSpace(.deviceRGB) ?? .systemOrange
-        },
-        set: { newColor in
-          let rgb = newColor.usingColorSpace(.deviceRGB) ?? newColor
-          onAction(.changeColor(Color(rgb)))
-        }
-      )
     )
-    .frame(width: 28, height: 20)
-    .padding(.leading, 14)
-    .padding(.trailing, 10)
-    .help("Annotation color")
-  }
+    row.addArrangedSubview(modeButtons)
+    row.addArrangedSubview(ToolbarSeparatorView())
 
-  private var mainActionButton: some View {
-    Button {
+    // Color picker well
+    let colorWrapper = NSView()
+    colorWrapper.translatesAutoresizingMaskIntoConstraints = false
+    let colorWell = ElevatedColorWell(frame: NSRect(x: 0, y: 0, width: 28, height: 20))
+    colorWell.color = selectedColor.usingColorSpace(.deviceRGB) ?? selectedColor
+    colorWell.isBordered = true
+    colorWell.wantsLayer = true
+    colorWell.layer?.cornerRadius = 5
+    colorWell.layer?.masksToBounds = true
+    colorWell.toolTip = "Annotation color"
+    colorWell.translatesAutoresizingMaskIntoConstraints = false
+    colorWell.onColorChange = { newColor in
+      onAction(.changeColor(newColor))
+    }
+    colorWrapper.addSubview(colorWell)
+    NSLayoutConstraint.activate([
+      colorWell.leadingAnchor.constraint(equalTo: colorWrapper.leadingAnchor, constant: 14),
+      colorWell.trailingAnchor.constraint(equalTo: colorWrapper.trailingAnchor, constant: -10),
+      colorWell.topAnchor.constraint(equalTo: colorWrapper.topAnchor),
+      colorWell.bottomAnchor.constraint(equalTo: colorWrapper.bottomAnchor),
+      colorWell.widthAnchor.constraint(equalToConstant: 28),
+      colorWell.heightAnchor.constraint(equalToConstant: 20),
+    ])
+    row.addArrangedSubview(colorWrapper)
+    row.addArrangedSubview(ToolbarSeparatorView())
+
+    // Annotation tools
+    let toolsStack = NSStackView()
+    toolsStack.orientation = .horizontal
+    toolsStack.alignment = .centerY
+    toolsStack.spacing = 1
+    toolsStack.translatesAutoresizingMaskIntoConstraints = false
+    for (index, tool) in toolOrder.enumerated() {
+      let slot = index + 1
+      let help = slot <= 9 ? "\(tool.title) (⌘\(slot))" : tool.title
+      toolsStack.addArrangedSubview(makeIconButton(
+        symbol: tool.symbolName,
+        help: help,
+        isSelected: selectedTool == tool
+      ) {
+        onAction(.selectTool(tool))
+      })
+    }
+    row.addArrangedSubview(toolsStack)
+    row.addArrangedSubview(ToolbarSeparatorView())
+
+    // Undo / Redo / Copy / Save
+    let editActionsStack = NSStackView()
+    editActionsStack.orientation = .horizontal
+    editActionsStack.alignment = .centerY
+    editActionsStack.spacing = 1
+    editActionsStack.translatesAutoresizingMaskIntoConstraints = false
+    editActionsStack.addArrangedSubview(makeIconButton(symbol: "arrow.uturn.backward", help: "Undo (⌘Z)") { onAction(.undo) })
+    editActionsStack.addArrangedSubview(makeIconButton(symbol: "arrow.uturn.forward", help: "Redo (⇧⌘Z)") { onAction(.redo) })
+    editActionsStack.addArrangedSubview(makeIconButton(symbol: "doc.on.doc", help: "Copy (⌘C)") { onAction(.copy) })
+    editActionsStack.addArrangedSubview(makeIconButton(symbol: "square.and.arrow.down", help: "Save (⌘S)") { onAction(.save) })
+    row.addArrangedSubview(editActionsStack)
+
+    // Optional stitch controls
+    if let stitchState {
+      row.addArrangedSubview(ToolbarSeparatorView())
+      let stitchStack = NSStackView()
+      stitchStack.orientation = .horizontal
+      stitchStack.alignment = .centerY
+      stitchStack.spacing = 1
+      stitchStack.translatesAutoresizingMaskIntoConstraints = false
+      stitchStack.addArrangedSubview(makeIconButton(
+        symbol: stitchState.isRecordingActive ? "stop.circle.fill" : "record.circle",
+        help: stitchState.isRecordingActive ? "Stop scrolling capture (⌘N)" : "Start scrolling capture (⌘N)"
+      ) {
+        onAction(.addStitchSegment)
+      })
+      if stitchState.canReset {
+        stitchStack.addArrangedSubview(makeIconButton(
+          symbol: "arrow.counterclockwise",
+          help: "Reset stitch (⌘R)",
+          isDisabled: stitchState.isCaptureInProgress || stitchState.isRecordingActive
+        ) {
+          onAction(.resetStitch)
+        })
+      }
+      row.addArrangedSubview(stitchStack)
+    }
+
+    row.addArrangedSubview(ToolbarSeparatorView())
+
+    // Main action circular button
+    let mainWrapper = NSView()
+    mainWrapper.translatesAutoresizingMaskIntoConstraints = false
+    let mainBtn = CircularToolbarActionButton(
+      symbol: mainAction.symbolName,
+      pointSize: 13,
+      accentColor: accentColor,
+      help: mainAction == .copy ? "Copy (Return, ⌘C)" : "Save (Return, ⌘S)"
+    ) {
       onAction(.mainAction)
-    } label: {
-      Image(systemName: mainAction.symbolName)
-        .font(.system(size: 13, weight: .semibold))
-        .frame(width: 30, height: 30)
-        .contentShape(Circle())
     }
-    .foregroundStyle(accentColor)
-    .buttonStyle(.plain)
-    .overlay(
-      Circle()
-        .stroke(accentColor.opacity(0.42), lineWidth: 1)
+    mainWrapper.addSubview(mainBtn)
+    NSLayoutConstraint.activate([
+      mainBtn.leadingAnchor.constraint(equalTo: mainWrapper.leadingAnchor, constant: 6),
+      mainBtn.trailingAnchor.constraint(equalTo: mainWrapper.trailingAnchor, constant: -4),
+      mainBtn.topAnchor.constraint(equalTo: mainWrapper.topAnchor),
+      mainBtn.bottomAnchor.constraint(equalTo: mainWrapper.bottomAnchor),
+    ])
+    row.addArrangedSubview(mainWrapper)
+
+    container = FloatingGlassContainerView(
+      contentView: row,
+      usesExternalSurface: usesExternalGlassSurface,
+      horizontalPadding: 8,
+      verticalPadding: 8,
+      isCapsule: true
     )
-    .help(mainAction == .copy ? "Copy (Return, ⌘C)" : "Save (Return, ⌘S)")
-    .padding(.leading, 6)
-    .padding(.trailing, 4)
+
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.masksToBounds = false
+    container.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(container)
+
+    onDragTranslation = { translation in
+      onAction(.drag(translation))
+    }
+    onDragEnded = {
+      onAction(.dragEnded)
+    }
   }
 
-  private func toolbarIconButton(
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override var fittingSize: NSSize { container.fittingSize }
+  override var intrinsicContentSize: NSSize { container.fittingSize }
+
+  override func layout() {
+    super.layout()
+    container.frame = bounds
+  }
+}
+
+@MainActor
+final class CircularToolbarActionButton: NSView {
+  private let isDisabled: Bool
+  private let onAction: () -> Void
+  private let imageView = NSImageView()
+  private var mouseDownScreenPoint: NSPoint?
+
+  init(
     symbol: String,
+    pointSize: CGFloat,
+    accentColor: NSColor,
     help: String,
-    isSelected: Bool = false,
     isDisabled: Bool = false,
     action: @escaping () -> Void
-  ) -> some View {
-    HoverTooltipIconButton(
-      symbol: symbol,
-      help: help,
-      isSelected: isSelected,
-      isDisabled: isDisabled,
-      size: CGSize(width: 26, height: 24),
-      cornerRadius: 7,
-      selectedFillOpacity: 0.18,
-      selectedStrokeOpacity: 0.34,
-      tintOverride: isSelected ? accentColor : toolbarNeutralForeground,
-      action: action
-    )
+  ) {
+    self.isDisabled = isDisabled
+    self.onAction = action
+    super.init(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
+    translatesAutoresizingMaskIntoConstraints = false
+    wantsLayer = true
+    layer?.cornerRadius = 15
+    layer?.borderWidth = 1
+    layer?.borderColor = accentColor.withAlphaComponent(0.42).cgColor
+    toolTip = help
+    alphaValue = isDisabled ? 0.6 : 1.0
+
+    let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+    imageView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)?
+      .withSymbolConfiguration(config)
+    imageView.contentTintColor = accentColor
+    imageView.imageAlignment = .alignCenter
+    imageView.imageScaling = .scaleNone
+    imageView.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(imageView)
+
+    NSLayoutConstraint.activate([
+      widthAnchor.constraint(equalToConstant: 30),
+      heightAnchor.constraint(equalToConstant: 30),
+    ])
+
+    setAccessibilityElement(true)
+    setAccessibilityRole(.button)
+    setAccessibilityLabel(help)
   }
 
-  private var dragGesture: some Gesture {
-    DragGesture(minimumDistance: 5, coordinateSpace: .global)
-      .onChanged { value in
-        onAction(.drag(value.translation))
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func layout() {
+    super.layout()
+    imageView.frame = bounds
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    mouseDownScreenPoint = NSEvent.mouseLocation
+    super.mouseDown(with: event)
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    super.mouseDragged(with: event)
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    let start = mouseDownScreenPoint
+    mouseDownScreenPoint = nil
+    super.mouseUp(with: event)
+    guard !isDisabled else { return }
+    if let start {
+      let current = NSEvent.mouseLocation
+      let dx = current.x - start.x
+      let dy = current.y - start.y
+      if dx * dx + dy * dy >= 25 {
+        return
       }
-      .onEnded { _ in
-        onAction(.dragEnded)
-      }
-  }
-
-  private func captureModeIconButton(_ mode: CaptureMode) -> some View {
-    let isSelected = visualSelectedCaptureMode == mode
-
-    return HoverTooltipCircleModeButton(
-      symbol: mode.symbolName,
-      help: captureModeHelpText(mode),
-      isSelected: isSelected,
-      isDisabled: false,
-      diameter: 30,
-      selectionNamespace: modeSelectionNamespace,
-      selectionID: "annotation-capture-mode",
-      showsSelectionBackground: false,
-      selectedTint: accentColor,
-      normalTint: toolbarNeutralForeground
-    ) {
-      onAction(.selectCaptureMode(mode))
     }
-  }
-
-  private func toolHelp(_ tool: AnnotationTool, index: Int) -> String {
-    let slot = index + 1
-    guard slot <= 9 else {
-      return tool.title
+    let local = convert(event.locationInWindow, from: nil)
+    if bounds.contains(local) {
+      onAction()
     }
-    return "\(tool.title) (⌘\(slot))"
   }
 }

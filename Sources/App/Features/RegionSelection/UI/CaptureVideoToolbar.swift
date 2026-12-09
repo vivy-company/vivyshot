@@ -1,294 +1,313 @@
-import SwiftUI
+import AppKit
 
 @MainActor
-struct CaptureVideoToolbar: View {
-  @ObservedObject var modeSelectionState: CaptureModeSelectionState
-  var glassNamespace: Namespace.ID? = nil
-  var usesExternalGlassSurface = false
-  let state: CaptureVideoToolbarState
-  let onAction: (CaptureVideoToolbarAction) -> Void
+final class CaptureVideoToolbarView: DraggableToolbarView {
+  private let container: FloatingGlassContainerView
 
-  @Namespace private var modeSelectionNamespace
+  init(
+    modeSelectionState: CaptureModeSelectionState,
+    usesExternalGlassSurface: Bool = false,
+    state: CaptureVideoToolbarState,
+    onAction: @escaping (CaptureVideoToolbarAction) -> Void
+  ) {
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 5
+    row.translatesAutoresizingMaskIntoConstraints = false
 
-  private var visualSelectedCaptureMode: CaptureMode {
-    modeSelectionState.selectedMode
-  }
-
-  private var hasConfigurableTools: Bool {
-    !state.toolOrder.isEmpty
-  }
-
-  var body: some View {
-    toolbarContent
-      .floatingCapsuleGlassSurface(
-        usesExternalSurface: usesExternalGlassSurface,
-        glassNamespace: glassNamespace,
-        glassID: "region-selection-toolbar-shell"
+    func makeIconButton(
+      symbol: String,
+      help: String,
+      isSelected: Bool,
+      isDisabled: Bool = false,
+      isLocked: Bool = false,
+      action: @escaping () -> Void
+    ) -> NSView {
+      let btn = HoverTooltipIconButton(
+        symbol: symbol,
+        help: help,
+        isSelected: isSelected,
+        isDisabled: isDisabled,
+        symbolFontSize: 13,
+        size: CGSize(width: 26, height: 24),
+        cornerRadius: 7,
+        tintOverride: isSelected ? state.accentColor : toolbarNeutralForeground,
+        isLocked: isLocked,
+        action: action
       )
-    .fixedSize()
-    .contentShape(Rectangle())
-    .highPriorityGesture(dragGesture, including: .subviews)
-  }
+      btn.translatesAutoresizingMaskIntoConstraints = false
+      NSLayoutConstraint.activate([
+        btn.widthAnchor.constraint(equalToConstant: 26),
+        btn.heightAnchor.constraint(equalToConstant: 24),
+      ])
+      return btn
+    }
 
-  private var closeCaptureButton: some View {
-    toolbarIconButton(
+    // Close button
+    row.addArrangedSubview(makeIconButton(
       symbol: "xmark.circle.fill",
       help: "Exit capture (Esc)",
       isSelected: false,
-      isDisabled: state.isRecordingPending,
-      action: { onAction(.closeCapture) }
-    )
-  }
-
-  private var toolbarContent: some View {
-    HStack(spacing: 5) {
-      closeCaptureButton
-      separator
-      captureModeButtons
-      if hasConfigurableTools {
-        separator
-        ForEach(Array(state.toolOrder.enumerated()), id: \.element.id) { index, tool in
-          recordingToolButton(tool)
-          if state.toolOrder.shouldSeparateInputSources(after: index) {
-            separator
-          }
-        }
-      }
-      separator
-      recordButton
-    }
-  }
-
-  private var captureModeButtons: some View {
-    ZStack(alignment: .leading) {
-      captureModeSelectionBackground
-
-      HStack(spacing: 2) {
-        ForEach(CaptureMode.allCases) { mode in
-          captureModeIconButton(mode)
-        }
-      }
-    }
-    .frame(height: 34)
-  }
-
-  @ViewBuilder
-  private var captureModeSelectionBackground: some View {
-    let itemSize: CGFloat = 34
-    let spacing: CGFloat = 2
-    let selectedIndex = CaptureMode.allCases.firstIndex(of: visualSelectedCaptureMode) ?? 0
-    let xOffset = CGFloat(selectedIndex) * (itemSize + spacing)
-
-    if #available(macOS 26.0, *) {
-      Circle()
-        .fill(Color.accentColor.opacity(0.07))
-        .overlay(
-          Circle()
-            .stroke(Color.accentColor.opacity(0.24), lineWidth: 1)
-        )
-        .frame(width: itemSize, height: itemSize)
-        .offset(x: xOffset)
-        .animation(.smooth(duration: 0.22), value: visualSelectedCaptureMode)
-        .allowsHitTesting(false)
-    } else {
-      Circle()
-        .fill(Color.white.opacity(0.18))
-        .overlay(
-          Circle()
-            .stroke(Color.white.opacity(0.28), lineWidth: 1)
-        )
-        .frame(width: itemSize, height: itemSize)
-        .offset(x: xOffset)
-        .animation(.easeOut(duration: 0.18), value: visualSelectedCaptureMode)
-        .allowsHitTesting(false)
-    }
-  }
-
-  private var separator: some View {
-    Rectangle()
-      .fill(Color.white.opacity(0.18))
-      .frame(width: 1, height: 20)
-  }
-
-  private var recordButton: some View {
-    Button {
-      onAction(.toggleRecording)
-    } label: {
-      Image(systemName: state.isRecordingActive ? "stop.circle.fill" : "record.circle.fill")
-        .font(.system(size: 13.5, weight: .semibold))
-        .frame(width: 30, height: 30)
-        .contentShape(Circle())
-    }
-    .foregroundStyle(state.accentColor)
-    .buttonStyle(.plain)
-    .overlay(
-      Circle()
-        .stroke(state.accentColor.opacity(0.42), lineWidth: 1)
-    )
-    .help(state.isRecordingActive ? "Stop recording (⌥⌘R)" : "Start video recording (Return, ⌥⌘R)")
-    .padding(.leading, 4)
-    .disabled(state.isRecordingPending)
-    .opacity(state.isRecordingPending ? 0.6 : 1)
-  }
-
-  private var countdownMenuButton: some View {
-    let isCountdownEnabled = state.countdown != .off
-    return Menu {
-      ForEach(RecordingCountdown.allCases) { option in
-        Button {
-          onAction(.selectCountdown(option))
-        } label: {
-          if option == state.countdown {
-            Label(option.title, systemImage: "checkmark")
-          } else {
-            Text(option.title)
-          }
-        }
-      }
-    } label: {
-      HStack(spacing: 4) {
-        Image(systemName: "timer")
-          .font(.system(size: 13.5, weight: .semibold))
-          .foregroundStyle(isCountdownEnabled ? state.accentColor : toolbarNeutralForeground)
-        Text(state.countdown.title)
-          .font(.system(size: 11.5, weight: .semibold))
-          .foregroundStyle(isCountdownEnabled ? state.accentColor : toolbarNeutralForeground)
-        Image(systemName: "chevron.down")
-          .font(.system(size: 9, weight: .bold))
-          .foregroundStyle(toolbarSecondaryForeground)
-      }
-      .frame(height: 26)
-      .padding(.horizontal, 10)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .disabled(state.isConfigurationLocked)
-    .opacity(state.isConfigurationLocked ? 0.45 : 1)
-    .help("Countdown: \(state.countdown.title) (⌥⌘T)")
-  }
-
-  @ViewBuilder
-  private func recordingToolButton(_ tool: RecordingTool) -> some View {
-    switch tool {
-    case .systemAudio:
-      toolbarIconButton(
-        symbol: state.recordingControls.recordSystemAudio ? "speaker.wave.2.fill" : "speaker.slash.fill",
-        help: "System Audio (⌥⌘A)",
-        isSelected: state.recordingControls.recordSystemAudio,
-        isDisabled: state.isConfigurationLocked,
-        action: { onAction(.toggleTool(.systemAudio)) }
-      )
-
-    case .microphone:
-      let locked = state.lockedTools.contains(.microphone)
-      RecordingSourceMenuButton(
-        title: RecordingTool.microphone.title,
-        labelText: "Mic",
-        symbol: state.recordingControls.recordMicrophone ? "mic.fill" : "mic.slash.fill",
-        help: locked ? "Microphone (Paid)" : "Microphone (⌥⌘M)",
-        isDisabled: state.isConfigurationLocked,
-        isLocked: locked,
-        accentColor: state.accentColor,
-        selectedSourceID: state.selectedMicrophoneID,
-        sources: state.microphoneSources,
-        isSourceEnabled: state.recordingControls.recordMicrophone,
-        onToggle: { onAction(.toggleTool(.microphone)) },
-        onSelectSource: { onAction(.selectMicrophoneSource($0)) }
-      )
-
-    case .webcam:
-      let locked = state.lockedTools.contains(.webcam)
-      RecordingSourceMenuButton(
-        title: RecordingTool.webcam.title,
-        labelText: "Camera",
-        symbol: state.recordingControls.showWebcam ? "video.fill" : "video.slash.fill",
-        help: locked ? "Webcam Overlay (Paid)" : "Webcam Overlay (⌥⌘W)",
-        isDisabled: state.isConfigurationLocked,
-        isLocked: locked,
-        accentColor: state.accentColor,
-        selectedSourceID: state.selectedWebcamID,
-        sources: state.webcamSources,
-        isSourceEnabled: state.recordingControls.showWebcam,
-        onToggle: { onAction(.toggleTool(.webcam)) },
-        onSelectSource: { onAction(.selectWebcamSource($0)) }
-      )
-
-    case .mouseClicks:
-      toolbarIconButton(
-        symbol: state.recordingControls.highlightMouseClicks ? "cursorarrow.rays" : "cursorarrow",
-        help: "Mouse Click Highlights (⌥⌘L)",
-        isSelected: state.recordingControls.highlightMouseClicks,
-        isDisabled: state.isConfigurationLocked,
-        action: { onAction(.toggleTool(.mouseClicks)) }
-      )
-
-    case .keystrokes:
-      let locked = state.lockedTools.contains(.keystrokes)
-      toolbarIconButton(
-        symbol: state.recordingControls.highlightKeystrokes ? "keyboard" : "keyboard.fill",
-        help: locked ? "Keystroke Highlights (Paid)" : "Keystroke Highlights (⌥⌘K)",
-        isSelected: state.recordingControls.highlightKeystrokes,
-        isDisabled: state.isConfigurationLocked,
-        isLocked: locked,
-        action: { onAction(.toggleTool(.keystrokes)) }
-      )
-
-    case .countdown:
-      countdownMenuButton
-    }
-  }
-
-  private func toolbarIconButton(
-    symbol: String,
-    help: String,
-    isSelected: Bool,
-    isDisabled: Bool = false,
-    isLocked: Bool = false,
-    action: @escaping () -> Void
-  ) -> some View {
-    HoverTooltipIconButton(
-      symbol: symbol,
-      help: help,
-      isSelected: isSelected,
-      isDisabled: isDisabled,
-      symbolFontSize: 13,
-      size: CGSize(width: 26, height: 24),
-      cornerRadius: 7,
-      selectedFillOpacity: 0.18,
-      selectedStrokeOpacity: 0.34,
-      tintOverride: isSelected ? state.accentColor : toolbarNeutralForeground,
-      isLocked: isLocked,
-      action: action
-    )
-  }
-
-  private var dragGesture: some Gesture {
-    DragGesture(minimumDistance: 5, coordinateSpace: .global)
-      .onChanged { value in
-        onAction(.drag(value.translation))
-      }
-      .onEnded { _ in
-        onAction(.dragEnded)
-      }
-  }
-
-  private func captureModeIconButton(_ mode: CaptureMode) -> some View {
-    let isSelected = visualSelectedCaptureMode == mode
-    let disabled = state.isConfigurationLocked
-
-    return HoverTooltipCircleModeButton(
-      symbol: mode.symbolName,
-      help: captureModeHelpText(mode),
-      isSelected: isSelected,
-      isDisabled: disabled,
-      diameter: 30,
-      selectionNamespace: modeSelectionNamespace,
-      selectionID: "video-capture-mode",
-      showsSelectionBackground: false,
-      selectedTint: state.accentColor,
-      normalTint: toolbarNeutralForeground
+      isDisabled: state.isRecordingPending
     ) {
-      onAction(.selectCaptureMode(mode))
+      onAction(.closeCapture)
+    })
+    row.addArrangedSubview(ToolbarSeparatorView())
+
+    // Capture mode buttons
+    let modeButtons = CaptureModeButtonsView(
+      modeSelectionState: modeSelectionState,
+      accentColor: state.accentColor,
+      isDisabled: state.isConfigurationLocked,
+      onSelectMode: { mode in
+        onAction(.selectCaptureMode(mode))
+      }
+    )
+    row.addArrangedSubview(modeButtons)
+
+    // Configurable tools
+    if !state.toolOrder.isEmpty {
+      row.addArrangedSubview(ToolbarSeparatorView())
+      for (index, tool) in state.toolOrder.enumerated() {
+        switch tool {
+        case .systemAudio:
+          row.addArrangedSubview(makeIconButton(
+            symbol: state.recordingControls.recordSystemAudio ? "speaker.wave.2.fill" : "speaker.slash.fill",
+            help: "System Audio (⌥⌘A)",
+            isSelected: state.recordingControls.recordSystemAudio,
+            isDisabled: state.isConfigurationLocked
+          ) {
+            onAction(.toggleTool(.systemAudio))
+          })
+
+        case .microphone:
+          let locked = state.lockedTools.contains(.microphone)
+          row.addArrangedSubview(RecordingSourceMenuButtonView(
+            title: RecordingTool.microphone.title,
+            labelText: "Mic",
+            symbol: state.recordingControls.recordMicrophone ? "mic.fill" : "mic.slash.fill",
+            help: locked ? "Microphone (Paid)" : "Microphone (⌥⌘M)",
+            isDisabled: state.isConfigurationLocked,
+            isLocked: locked,
+            accentColor: state.accentColor,
+            selectedSourceID: state.selectedMicrophoneID,
+            sources: state.microphoneSources,
+            isSourceEnabled: state.recordingControls.recordMicrophone,
+            onToggle: { onAction(.toggleTool(.microphone)) },
+            onSelectSource: { onAction(.selectMicrophoneSource($0)) }
+          ))
+
+        case .webcam:
+          let locked = state.lockedTools.contains(.webcam)
+          row.addArrangedSubview(RecordingSourceMenuButtonView(
+            title: RecordingTool.webcam.title,
+            labelText: "Camera",
+            symbol: state.recordingControls.showWebcam ? "video.fill" : "video.slash.fill",
+            help: locked ? "Webcam Overlay (Paid)" : "Webcam Overlay (⌥⌘W)",
+            isDisabled: state.isConfigurationLocked,
+            isLocked: locked,
+            accentColor: state.accentColor,
+            selectedSourceID: state.selectedWebcamID,
+            sources: state.webcamSources,
+            isSourceEnabled: state.recordingControls.showWebcam,
+            onToggle: { onAction(.toggleTool(.webcam)) },
+            onSelectSource: { onAction(.selectWebcamSource($0)) }
+          ))
+
+        case .mouseClicks:
+          row.addArrangedSubview(makeIconButton(
+            symbol: state.recordingControls.highlightMouseClicks ? "cursorarrow.rays" : "cursorarrow",
+            help: "Mouse Click Highlights (⌥⌘L)",
+            isSelected: state.recordingControls.highlightMouseClicks,
+            isDisabled: state.isConfigurationLocked
+          ) {
+            onAction(.toggleTool(.mouseClicks))
+          })
+
+        case .keystrokes:
+          let locked = state.lockedTools.contains(.keystrokes)
+          row.addArrangedSubview(makeIconButton(
+            symbol: state.recordingControls.highlightKeystrokes ? "keyboard" : "keyboard.fill",
+            help: locked ? "Keystroke Highlights (Paid)" : "Keystroke Highlights (⌥⌘K)",
+            isSelected: state.recordingControls.highlightKeystrokes,
+            isDisabled: state.isConfigurationLocked,
+            isLocked: locked
+          ) {
+            onAction(.toggleTool(.keystrokes))
+          })
+
+        case .countdown:
+          row.addArrangedSubview(CountdownMenuButtonView(
+            countdown: state.countdown,
+            accentColor: state.accentColor,
+            isDisabled: state.isConfigurationLocked
+          ) { selected in
+            onAction(.selectCountdown(selected))
+          })
+        }
+
+        if state.toolOrder.shouldSeparateInputSources(after: index) {
+          row.addArrangedSubview(ToolbarSeparatorView())
+        }
+      }
+    }
+
+    row.addArrangedSubview(ToolbarSeparatorView())
+
+    // Record / Stop button
+    let recordWrapper = NSView()
+    recordWrapper.translatesAutoresizingMaskIntoConstraints = false
+    let recordBtn = CircularToolbarActionButton(
+      symbol: state.isRecordingActive ? "stop.circle.fill" : "record.circle.fill",
+      pointSize: 13.5,
+      accentColor: state.accentColor,
+      help: state.isRecordingActive ? "Stop recording (⌥⌘R)" : "Start video recording (Return, ⌥⌘R)",
+      isDisabled: state.isRecordingPending
+    ) {
+      onAction(.toggleRecording)
+    }
+    recordWrapper.addSubview(recordBtn)
+    NSLayoutConstraint.activate([
+      recordBtn.leadingAnchor.constraint(equalTo: recordWrapper.leadingAnchor, constant: 4),
+      recordBtn.trailingAnchor.constraint(equalTo: recordWrapper.trailingAnchor),
+      recordBtn.topAnchor.constraint(equalTo: recordWrapper.topAnchor),
+      recordBtn.bottomAnchor.constraint(equalTo: recordWrapper.bottomAnchor),
+    ])
+    row.addArrangedSubview(recordWrapper)
+
+    container = FloatingGlassContainerView(
+      contentView: row,
+      usesExternalSurface: usesExternalGlassSurface,
+      horizontalPadding: 8,
+      verticalPadding: 8,
+      isCapsule: true
+    )
+
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.masksToBounds = false
+    container.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(container)
+
+    onDragTranslation = { translation in
+      onAction(.drag(translation))
+    }
+    onDragEnded = {
+      onAction(.dragEnded)
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override var fittingSize: NSSize { container.fittingSize }
+  override var intrinsicContentSize: NSSize { container.fittingSize }
+
+  override func layout() {
+    super.layout()
+    container.frame = bounds
+  }
+}
+
+@MainActor
+private final class CountdownMenuButtonView: NSView {
+  private let countdown: RecordingCountdown
+  private let isDisabled: Bool
+  private let onSelect: (RecordingCountdown) -> Void
+  private var menuHandlers: [NSMenuItem: RecordingCountdown] = [:]
+  private var mouseDownScreenPoint: NSPoint?
+
+  init(
+    countdown: RecordingCountdown,
+    accentColor: NSColor,
+    isDisabled: Bool,
+    onSelect: @escaping (RecordingCountdown) -> Void
+  ) {
+    self.countdown = countdown
+    self.isDisabled = isDisabled
+    self.onSelect = onSelect
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+    toolTip = "Countdown: \(countdown.title) (⌥⌘T)"
+    alphaValue = isDisabled ? 0.45 : 1.0
+
+    let isEnabled = countdown != .off
+    let fg = isEnabled ? accentColor : toolbarNeutralForeground
+
+    let stack = NSStackView(views: [
+      AppKitUI.makeSymbolImageView("timer", pointSize: 13.5, weight: .semibold, tintColor: fg),
+      AppKitUI.makeLabel(countdown.title, font: .systemFont(ofSize: 11.5, weight: .semibold), color: fg),
+      AppKitUI.makeSymbolImageView("chevron.down", pointSize: 9, weight: .bold, tintColor: toolbarSecondaryForeground),
+    ])
+    stack.orientation = .horizontal
+    stack.alignment = .centerY
+    stack.spacing = 4
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      heightAnchor.constraint(equalToConstant: 26),
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func mouseDown(with event: NSEvent) {
+    mouseDownScreenPoint = NSEvent.mouseLocation
+    super.mouseDown(with: event)
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    super.mouseDragged(with: event)
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    let start = mouseDownScreenPoint
+    mouseDownScreenPoint = nil
+    super.mouseUp(with: event)
+    guard !isDisabled else { return }
+    if let start {
+      let current = NSEvent.mouseLocation
+      let dx = current.x - start.x
+      let dy = current.y - start.y
+      if dx * dx + dy * dy >= 25 {
+        return
+      }
+    }
+    let local = convert(event.locationInWindow, from: nil)
+    if bounds.contains(local) {
+      presentMenu()
+    }
+  }
+
+  private func presentMenu() {
+    let menu = NSMenu()
+    menuHandlers.removeAll()
+    for option in RecordingCountdown.allCases {
+      let item = NSMenuItem(title: option.title, action: #selector(optionSelected(_:)), keyEquivalent: "")
+      item.target = self
+      item.state = option == countdown ? .on : .off
+      menuHandlers[item] = option
+      menu.addItem(item)
+    }
+    menu.popUp(positioning: nil, at: .zero, in: self)
+  }
+
+  @objc
+  private func optionSelected(_ sender: NSMenuItem) {
+    if let option = menuHandlers[sender] {
+      onSelect(option)
     }
   }
 }

@@ -1,386 +1,725 @@
 import AppKit
-import SwiftUI
+import QuartzCore
 
-extension View {
-  @MainActor
-  @ViewBuilder
-  func floatingCapsuleGlassSurface(
+// MARK: - Flipped Containers
+
+final class FlippedView: NSView {
+  override var isFlipped: Bool { true }
+}
+
+final class FlippedClipView: NSClipView {
+  override var isFlipped: Bool { true }
+}
+
+// MARK: - Floating Glass Surface
+
+/// Reusable AppKit glass/material container supporting macOS 26+ Liquid Glass
+/// and macOS 15+ visual effect fallback while allowing hover tooltips to overflow.
+@MainActor
+final class FloatingGlassContainerView: NSView {
+  let contentView: NSView
+  var horizontalPadding: CGFloat
+  var verticalPadding: CGFloat
+  var isCapsule: Bool
+  var cornerRadius: CGFloat
+  var usesExternalSurface: Bool
+
+  private let shellView: NSView?
+  private let fallbackBorderLayer: CAShapeLayer?
+
+  init(
+    contentView: NSView,
     usesExternalSurface: Bool = false,
     horizontalPadding: CGFloat = 8,
     verticalPadding: CGFloat = 8,
-    tint: Color? = nil,
+    isCapsule: Bool = true,
+    cornerRadius: CGFloat = 12,
+    tintColor: NSColor? = nil,
     isInteractive: Bool = true,
-    glassNamespace: Namespace.ID? = nil,
-    glassID: String? = nil,
-    fallbackStroke: Color? = nil
-  ) -> some View {
+    fallbackStrokeColor: NSColor? = nil
+  ) {
+    self.contentView = contentView
+    self.horizontalPadding = horizontalPadding
+    self.verticalPadding = verticalPadding
+    self.isCapsule = isCapsule
+    self.cornerRadius = cornerRadius
+    self.usesExternalSurface = usesExternalSurface
+
     if usesExternalSurface {
-      padding(.horizontal, horizontalPadding)
-        .padding(.vertical, verticalPadding)
+      shellView = nil
+      fallbackBorderLayer = nil
     } else if #available(macOS 26.0, *) {
-      if let glassNamespace, let glassID {
-        padding(.horizontal, horizontalPadding)
-          .padding(.vertical, verticalPadding)
-          .regularCapsuleGlass(tint: tint, isInteractive: isInteractive)
-          .glassEffectID(glassID, in: glassNamespace)
-          .glassEffectTransition(.matchedGeometry)
+      let glassView = NSGlassEffectView()
+      glassView.style = .regular
+      glassView.tintColor = tintColor
+      if #available(macOS 27.0, *) {
+        glassView.effectIsInteractive = isInteractive
+      }
+      shellView = glassView
+      fallbackBorderLayer = nil
+    } else {
+      let visualEffect = NSVisualEffectView()
+      visualEffect.blendingMode = .behindWindow
+      visualEffect.material = .hudWindow
+      visualEffect.state = .active
+      visualEffect.wantsLayer = true
+      visualEffect.layer?.masksToBounds = true
+      if let tintColor {
+        visualEffect.layer?.backgroundColor = tintColor.cgColor
+      }
+      shellView = visualEffect
+      if let fallbackStrokeColor {
+        let border = CAShapeLayer()
+        border.fillColor = nil
+        border.strokeColor = fallbackStrokeColor.cgColor
+        border.lineWidth = 1
+        fallbackBorderLayer = border
       } else {
-        GlassEffectContainer(spacing: 0) {
-          padding(.horizontal, horizontalPadding)
-            .padding(.vertical, verticalPadding)
-            .regularCapsuleGlass(tint: tint, isInteractive: isInteractive)
+        fallbackBorderLayer = nil
+      }
+    }
+
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.backgroundColor = NSColor.clear.cgColor
+    layer?.isOpaque = false
+    layer?.masksToBounds = false
+
+    if let shellView {
+      shellView.translatesAutoresizingMaskIntoConstraints = true
+      addSubview(shellView)
+      if let fallbackBorderLayer {
+        shellView.layer?.addSublayer(fallbackBorderLayer)
+      }
+    }
+
+    contentView.translatesAutoresizingMaskIntoConstraints = true
+    contentView.wantsLayer = true
+    contentView.layer?.backgroundColor = NSColor.clear.cgColor
+    contentView.layer?.masksToBounds = false
+    addSubview(contentView)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override var isOpaque: Bool { false }
+  override var wantsDefaultClipping: Bool { false }
+
+  override var fittingSize: NSSize {
+    contentView.layoutSubtreeIfNeeded()
+    let inner = contentView.fittingSize
+    return NSSize(
+      width: ceil(inner.width + horizontalPadding * 2),
+      height: ceil(inner.height + verticalPadding * 2)
+    )
+  }
+
+  override var intrinsicContentSize: NSSize {
+    fittingSize
+  }
+
+  override func layout() {
+    super.layout()
+    let resolvedRadius = isCapsule ? bounds.height * 0.5 : cornerRadius
+    if let shellView {
+      shellView.frame = bounds
+      if #available(macOS 26.0, *), let glassView = shellView as? NSGlassEffectView {
+        glassView.cornerRadius = resolvedRadius
+      } else {
+        shellView.layer?.cornerRadius = resolvedRadius
+        if let fallbackBorderLayer {
+          fallbackBorderLayer.frame = shellView.bounds
+          let insetRect = shellView.bounds.insetBy(dx: 0.5, dy: 0.5)
+          fallbackBorderLayer.path = CGPath(
+            roundedRect: insetRect,
+            cornerWidth: resolvedRadius,
+            cornerHeight: resolvedRadius,
+            transform: nil
+          )
         }
       }
-    } else if let fallbackStroke {
-      padding(.horizontal, horizontalPadding)
-        .padding(.vertical, verticalPadding)
-        .background(.ultraThinMaterial, in: Capsule(style: .continuous))
-        .overlay(
-          Capsule(style: .continuous)
-            .stroke(fallbackStroke, lineWidth: 1)
-        )
-    } else {
-      padding(.horizontal, horizontalPadding)
-        .padding(.vertical, verticalPadding)
-        .background(.ultraThinMaterial, in: Capsule(style: .continuous))
     }
-  }
 
-  @MainActor
-  @ViewBuilder
-  func floatingRoundedGlassSurface(
-    usesExternalSurface: Bool = false,
-    horizontalPadding: CGFloat,
-    verticalPadding: CGFloat,
-    cornerRadius: CGFloat,
-    tint: Color? = nil,
-    isInteractive: Bool = true,
-    fallbackStroke: Color? = nil
-  ) -> some View {
-    if usesExternalSurface {
-      padding(.horizontal, horizontalPadding)
-        .padding(.vertical, verticalPadding)
-    } else if #available(macOS 26.0, *) {
-      GlassEffectContainer(spacing: 0) {
-        padding(.horizontal, horizontalPadding)
-          .padding(.vertical, verticalPadding)
-          .regularRoundedGlass(
-            cornerRadius: cornerRadius,
-            tint: tint,
-            isInteractive: isInteractive
-          )
-      }
-    } else if let fallbackStroke {
-      padding(.horizontal, horizontalPadding)
-        .padding(.vertical, verticalPadding)
-        .background(
-          RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(.ultraThinMaterial)
-            .overlay(
-              RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .stroke(fallbackStroke, lineWidth: 1)
-            )
-        )
-    } else {
-      padding(.horizontal, horizontalPadding)
-        .padding(.vertical, verticalPadding)
-        .background(
-          RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(.ultraThinMaterial)
-        )
-    }
-  }
-
-  @available(macOS 26.0, *)
-  @MainActor
-  @ViewBuilder
-  private func regularCapsuleGlass(tint: Color?, isInteractive: Bool) -> some View {
-    if let tint {
-      if isInteractive {
-        glassEffect(.regular.tint(tint).interactive(), in: .capsule)
-      } else {
-        glassEffect(.regular.tint(tint), in: .capsule)
-      }
-    } else if isInteractive {
-      glassEffect(.regular.interactive(), in: .capsule)
-    } else {
-      glassEffect(.regular, in: .capsule)
-    }
-  }
-
-  @available(macOS 26.0, *)
-  @MainActor
-  @ViewBuilder
-  private func regularRoundedGlass(
-    cornerRadius: CGFloat,
-    tint: Color?,
-    isInteractive: Bool
-  ) -> some View {
-    if let tint {
-      if isInteractive {
-        glassEffect(
-          .regular.tint(tint).interactive(),
-          in: .rect(cornerRadius: cornerRadius, style: .continuous)
-        )
-      } else {
-        glassEffect(
-          .regular.tint(tint),
-          in: .rect(cornerRadius: cornerRadius, style: .continuous)
-        )
-      }
-    } else if isInteractive {
-      glassEffect(
-        .regular.interactive(),
-        in: .rect(cornerRadius: cornerRadius, style: .continuous)
-      )
-    } else {
-      glassEffect(
-        .regular,
-        in: .rect(cornerRadius: cornerRadius, style: .continuous)
-      )
-    }
+    contentView.frame = bounds.insetBy(dx: horizontalPadding, dy: verticalPadding)
   }
 }
 
-/// Circular toolbar button with hover tooltip and optional matched glass selection state.
+// MARK: - Hover Tooltip Bubble
+
 @MainActor
-struct HoverTooltipCircleModeButton: View {
-  let symbol: String
-  let help: String
-  let isSelected: Bool
-  let isDisabled: Bool
+final class HoverTooltipBubbleView: NSView {
+  private let label = NSTextField(labelWithString: "")
+
+  init(text: String) {
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.backgroundColor = NSColor.black.withAlphaComponent(0.78).cgColor
+    layer?.cornerRadius = 8
+    layer?.cornerCurve = .continuous
+    layer?.borderWidth = 1
+    layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+    layer?.shadowColor = NSColor.black.cgColor
+    layer?.shadowOpacity = 0.26
+    layer?.shadowRadius = 8
+    layer?.shadowOffset = CGSize(width: 0, height: -3)
+    layer?.masksToBounds = false
+
+    label.stringValue = text
+    label.font = .systemFont(ofSize: 12, weight: .medium)
+    label.textColor = .white
+    label.maximumNumberOfLines = 1
+    label.lineBreakMode = .byTruncatingTail
+    label.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(label)
+
+    NSLayoutConstraint.activate([
+      label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+      label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+      label.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+      label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  var text: String {
+    get { label.stringValue }
+    set {
+      label.stringValue = newValue
+      invalidateIntrinsicContentSize()
+      needsLayout = true
+    }
+  }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    nil
+  }
+}
+
+// MARK: - Hover Tooltip Buttons
+
+@MainActor
+final class HoverTooltipCircleModeButton: NSView {
+  var symbol: String {
+    didSet { updateAppearance() }
+  }
+  var helpText: String {
+    didSet {
+      toolTip = helpText
+      tooltipView?.text = helpText
+    }
+  }
+  var isSelected: Bool {
+    didSet { updateAppearance() }
+  }
+  var isDisabled: Bool {
+    didSet { updateAppearance() }
+  }
   let diameter: CGFloat
-  var selectionNamespace: Namespace.ID? = nil
-  var selectionID: String? = nil
-  var showsSelectionBackground = true
-  var selectedTint: Color = .accentColor
-  var normalTint: Color = Color.white.opacity(0.9)
-  let action: () -> Void
+  var showsSelectionBackground: Bool {
+    didSet { updateAppearance() }
+  }
+  var selectedTint: NSColor {
+    didSet { updateAppearance() }
+  }
+  var normalTint: NSColor {
+    didSet { updateAppearance() }
+  }
+  var onAction: () -> Void
 
-  @State private var isHovered = false
-  @State private var symbolBounceToken = 0
+  private let imageView = NSImageView()
+  private let selectionBackgroundView = NSView()
+  private var trackingArea: NSTrackingArea?
+  private var tooltipView: HoverTooltipBubbleView?
+  private var isHovered = false
+  private var mouseDownScreenPoint: NSPoint?
 
-  var body: some View {
-    Button {
-      symbolBounceToken += 1
-      withAnimation(.smooth(duration: 0.18)) {
-        action()
-      }
-    } label: {
-      ZStack {
-        if showsSelectionBackground {
-          selectedGlassBackground
-        }
+  init(
+    symbol: String,
+    help: String,
+    isSelected: Bool,
+    isDisabled: Bool = false,
+    diameter: CGFloat = 30,
+    showsSelectionBackground: Bool = true,
+    selectedTint: NSColor = .controlAccentColor,
+    normalTint: NSColor = NSColor.white.withAlphaComponent(0.9),
+    action: @escaping () -> Void
+  ) {
+    self.symbol = symbol
+    self.helpText = help
+    self.isSelected = isSelected
+    self.isDisabled = isDisabled
+    self.diameter = diameter
+    self.showsSelectionBackground = showsSelectionBackground
+    self.selectedTint = selectedTint
+    self.normalTint = normalTint
+    self.onAction = action
 
-        symbolImage
-      }
-      .frame(width: diameter + 4, height: diameter + 4)
-      .contentShape(Circle())
-    }
-    .buttonStyle(.plain)
-    .disabled(isDisabled)
-    .opacity(isDisabled ? 0.45 : 1)
-    .help(help)
-    .overlay(alignment: .top) {
-      if isHovered {
-        HoverTooltipLabel(text: help)
-          .offset(y: -36)
-          .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
-      }
-    }
-    .onHover { hovering in
-      withAnimation(.easeOut(duration: 0.12)) {
-        isHovered = hovering
-      }
-    }
-    .zIndex(isHovered ? 50 : 0)
+    let side = diameter + 4
+    super.init(frame: CGRect(x: 0, y: 0, width: side, height: side))
+    wantsLayer = true
+    layer?.masksToBounds = false
+    toolTip = help
+
+    selectionBackgroundView.wantsLayer = true
+    selectionBackgroundView.layer?.cornerRadius = side * 0.5
+    selectionBackgroundView.layer?.borderWidth = 1
+    selectionBackgroundView.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(selectionBackgroundView)
+
+    imageView.imageAlignment = .alignCenter
+    imageView.imageScaling = .scaleNone
+    imageView.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(imageView)
+
+    setAccessibilityElement(true)
+    setAccessibilityRole(.button)
+    setAccessibilityLabel(help)
+
+    updateAppearance()
   }
 
-  @ViewBuilder
-  private var symbolImage: some View {
-    let image = Image(systemName: symbol)
-      .font(.system(size: max(12, diameter * 0.46), weight: .semibold))
-      .foregroundStyle(isSelected ? selectedTint : normalTint)
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
 
-    if #available(macOS 14.0, *) {
-      image.symbolEffect(.bounce, value: symbolBounceToken)
-    } else {
-      image
+  override var wantsDefaultClipping: Bool { false }
+
+  override var intrinsicContentSize: NSSize {
+    let side = diameter + 4
+    return NSSize(width: side, height: side)
+  }
+
+  override var fittingSize: NSSize {
+    intrinsicContentSize
+  }
+
+  override func layout() {
+    super.layout()
+    selectionBackgroundView.frame = bounds
+    selectionBackgroundView.layer?.cornerRadius = bounds.height * 0.5
+    imageView.frame = bounds
+    layoutTooltipIfVisible()
+  }
+
+  override func updateTrackingAreas() {
+    if let trackingArea {
+      removeTrackingArea(trackingArea)
+    }
+    let area = NSTrackingArea(
+      rect: bounds,
+      options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
+      owner: self,
+      userInfo: nil
+    )
+    addTrackingArea(area)
+    trackingArea = area
+    super.updateTrackingAreas()
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+    true
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    super.mouseEntered(with: event)
+    isHovered = true
+    showTooltip()
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    super.mouseExited(with: event)
+    isHovered = false
+    hideTooltip()
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    mouseDownScreenPoint = NSEvent.mouseLocation
+    super.mouseDown(with: event)
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    super.mouseDragged(with: event)
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    let startPoint = mouseDownScreenPoint
+    mouseDownScreenPoint = nil
+    super.mouseUp(with: event)
+    guard !isDisabled else { return }
+    if let startPoint {
+      let current = NSEvent.mouseLocation
+      let dx = current.x - startPoint.x
+      let dy = current.y - startPoint.y
+      if dx * dx + dy * dy >= 25 {
+        return
+      }
+    }
+    let local = convert(event.locationInWindow, from: nil)
+    if bounds.contains(local) {
+      if #available(macOS 14.0, *) {
+        imageView.addSymbolEffect(.bounce)
+      }
+      onAction()
     }
   }
 
-  @ViewBuilder
-  private var selectedGlassBackground: some View {
-    let size = diameter + 4
-    if isSelected {
-      if #available(macOS 26.0, *),
-         let selectionNamespace,
-         let selectionID {
-        Circle()
-          .fill(Color.white.opacity(0.001))
-          .frame(width: size, height: size)
-          .glassEffect(.regular.tint(Color.white.opacity(0.08)).interactive(), in: Circle())
-          .glassEffectID(selectionID, in: selectionNamespace)
-          .glassEffectTransition(.matchedGeometry)
-          .overlay(
-            Circle()
-              .stroke(Color.white.opacity(0.32), lineWidth: 1)
-          )
-      } else {
-        Circle()
-          .fill(Color.white.opacity(0.18))
-          .overlay(
-            Circle()
-              .stroke(Color.white.opacity(0.28), lineWidth: 1)
-          )
-          .frame(width: size, height: size)
-      }
+  private func updateAppearance() {
+    let config = NSImage.SymbolConfiguration(pointSize: max(12, diameter * 0.46), weight: .semibold)
+    imageView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: helpText)?
+      .withSymbolConfiguration(config)
+    imageView.contentTintColor = isSelected ? selectedTint : normalTint
+
+    selectionBackgroundView.isHidden = !(showsSelectionBackground && isSelected)
+    if showsSelectionBackground && isSelected {
+      selectionBackgroundView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
+      selectionBackgroundView.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
     }
+
+    alphaValue = isDisabled ? 0.45 : 1.0
+    setAccessibilityLabel(helpText)
+    setAccessibilityEnabled(!isDisabled)
+  }
+
+  private func showTooltip() {
+    guard !helpText.isEmpty else { return }
+    if tooltipView == nil {
+      let bubble = HoverTooltipBubbleView(text: helpText)
+      bubble.alphaValue = 0
+      addSubview(bubble)
+      tooltipView = bubble
+    }
+    tooltipView?.text = helpText
+    layoutTooltipIfVisible()
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = 0.12
+      tooltipView?.animator().alphaValue = 1
+    }
+  }
+
+  private func hideTooltip() {
+    guard let tooltipView else { return }
+    NSAnimationContext.runAnimationGroup({ context in
+      context.duration = 0.10
+      tooltipView.animator().alphaValue = 0
+    }, completionHandler: { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, !self.isHovered else { return }
+        self.tooltipView?.removeFromSuperview()
+        self.tooltipView = nil
+      }
+    })
+  }
+
+  private func layoutTooltipIfVisible() {
+    guard let tooltipView else { return }
+    tooltipView.layoutSubtreeIfNeeded()
+    let size = tooltipView.fittingSize
+    tooltipView.frame = CGRect(
+      x: floor((bounds.width - size.width) * 0.5),
+      y: bounds.height + 8,
+      width: ceil(size.width),
+      height: ceil(size.height)
+    )
   }
 }
 
-/// Rectangular icon button with hover tooltip used by capture and settings controls.
 @MainActor
-struct HoverTooltipIconButton: View {
-  let symbol: String
-  let help: String
-  let isSelected: Bool
-  let isDisabled: Bool
-  var symbolFontSize: CGFloat = 13
-  let size: CGSize
+final class HoverTooltipIconButton: NSView {
+  var symbol: String {
+    didSet { updateAppearance() }
+  }
+  var helpText: String {
+    didSet {
+      toolTip = helpText
+      tooltipView?.text = helpText
+    }
+  }
+  var isSelected: Bool {
+    didSet { updateAppearance() }
+  }
+  var isDisabled: Bool {
+    didSet { updateAppearance() }
+  }
+  var symbolFontSize: CGFloat {
+    didSet { updateAppearance() }
+  }
+  let buttonSize: CGSize
   let cornerRadius: CGFloat
-  let selectedFillOpacity: CGFloat
-  let selectedStrokeOpacity: CGFloat
-  var tintOverride: Color? = nil
-  var showsInlineTooltip: Bool = true
-  var isLocked: Bool = false
-  let action: () -> Void
+  var tintOverride: NSColor? {
+    didSet { updateAppearance() }
+  }
+  var showsInlineTooltip: Bool
+  var isLocked: Bool {
+    didSet { updateAppearance() }
+  }
+  var onAction: () -> Void
 
-  @State private var isHovered = false
-  @State private var symbolBounceToken = 0
+  private let imageView = NSImageView()
+  private let lockBadgeView = NSView()
+  private let lockIconView = NSImageView()
+  private var trackingArea: NSTrackingArea?
+  private var tooltipView: HoverTooltipBubbleView?
+  private var isHovered = false
+  private var mouseDownScreenPoint: NSPoint?
 
-  var body: some View {
-    Button {
-      symbolBounceToken += 1
-      action()
-    } label: {
-      ZStack(alignment: .bottomTrailing) {
-        symbolImage
-          .frame(width: size.width, height: size.height)
+  init(
+    symbol: String,
+    help: String,
+    isSelected: Bool,
+    isDisabled: Bool = false,
+    symbolFontSize: CGFloat = 13,
+    size: CGSize = CGSize(width: 26, height: 24),
+    cornerRadius: CGFloat = 7,
+    tintOverride: NSColor? = nil,
+    showsInlineTooltip: Bool = true,
+    isLocked: Bool = false,
+    action: @escaping () -> Void
+  ) {
+    self.symbol = symbol
+    self.helpText = help
+    self.isSelected = isSelected
+    self.isDisabled = isDisabled
+    self.symbolFontSize = symbolFontSize
+    self.buttonSize = size
+    self.cornerRadius = cornerRadius
+    self.tintOverride = tintOverride
+    self.showsInlineTooltip = showsInlineTooltip
+    self.isLocked = isLocked
+    self.onAction = action
 
-        if isLocked {
-          Image(systemName: "lock.fill")
-            .font(.system(size: 7, weight: .bold))
-            .foregroundStyle(Color.white.opacity(0.9))
-            .padding(2)
-            .background(Color.black.opacity(0.62), in: Circle())
-            .offset(x: 2, y: 1)
-        }
-      }
-      .frame(width: size.width, height: size.height)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .disabled(isDisabled)
-    .opacity(isDisabled ? 0.45 : 1)
-    .help(help)
-    .overlay(alignment: .top) {
-      if showsInlineTooltip && isHovered {
-        HoverTooltipLabel(text: help)
-          .offset(y: -36)
-          .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
-      }
-    }
-    .onHover { hovering in
-      withAnimation(.easeOut(duration: 0.12)) {
-        isHovered = hovering
-      }
-    }
-    .zIndex(isHovered ? 50 : 0)
+    super.init(frame: CGRect(origin: .zero, size: size))
+    wantsLayer = true
+    layer?.masksToBounds = false
+    toolTip = help
+
+    imageView.imageAlignment = .alignCenter
+    imageView.imageScaling = .scaleNone
+    imageView.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(imageView)
+
+    lockBadgeView.wantsLayer = true
+    lockBadgeView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
+    lockBadgeView.layer?.cornerRadius = 5.5
+    lockBadgeView.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(lockBadgeView)
+
+    let lockConfig = NSImage.SymbolConfiguration(pointSize: 7, weight: .bold)
+    lockIconView.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)?
+      .withSymbolConfiguration(lockConfig)
+    lockIconView.contentTintColor = NSColor.white.withAlphaComponent(0.9)
+    lockIconView.imageAlignment = .alignCenter
+    lockIconView.imageScaling = .scaleNone
+    lockIconView.translatesAutoresizingMaskIntoConstraints = true
+    lockBadgeView.addSubview(lockIconView)
+
+    setAccessibilityElement(true)
+    setAccessibilityRole(.button)
+    setAccessibilityLabel(help)
+
+    updateAppearance()
   }
 
-  @ViewBuilder
-  private var symbolImage: some View {
-    let tint = tintOverride ?? (isSelected ? Color.accentColor : Color.white.opacity(0.9))
-    let image = Image(systemName: symbol)
-      .font(.system(size: symbolFontSize, weight: .semibold))
-      .foregroundStyle(tint)
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
 
-    if #available(macOS 14.0, *) {
-      image.symbolEffect(.bounce, value: symbolBounceToken)
-    } else {
-      image
+  override var wantsDefaultClipping: Bool { false }
+
+  override var intrinsicContentSize: NSSize { buttonSize }
+  override var fittingSize: NSSize { buttonSize }
+
+  override func layout() {
+    super.layout()
+    imageView.frame = bounds
+    let badgeSize: CGFloat = 11
+    lockBadgeView.frame = CGRect(
+      x: bounds.width - badgeSize + 2,
+      y: -1,
+      width: badgeSize,
+      height: badgeSize
+    )
+    lockIconView.frame = lockBadgeView.bounds
+    layoutTooltipIfVisible()
+  }
+
+  override func updateTrackingAreas() {
+    if let trackingArea {
+      removeTrackingArea(trackingArea)
     }
+    let area = NSTrackingArea(
+      rect: bounds,
+      options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
+      owner: self,
+      userInfo: nil
+    )
+    addTrackingArea(area)
+    trackingArea = area
+    super.updateTrackingAreas()
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+    true
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    super.mouseEntered(with: event)
+    isHovered = true
+    if showsInlineTooltip {
+      showTooltip()
+    }
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    super.mouseExited(with: event)
+    isHovered = false
+    hideTooltip()
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    mouseDownScreenPoint = NSEvent.mouseLocation
+    super.mouseDown(with: event)
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    super.mouseDragged(with: event)
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    let startPoint = mouseDownScreenPoint
+    mouseDownScreenPoint = nil
+    super.mouseUp(with: event)
+    guard !isDisabled else { return }
+    if let startPoint {
+      let current = NSEvent.mouseLocation
+      let dx = current.x - startPoint.x
+      let dy = current.y - startPoint.y
+      if dx * dx + dy * dy >= 25 {
+        return
+      }
+    }
+    let local = convert(event.locationInWindow, from: nil)
+    if bounds.contains(local) {
+      if #available(macOS 14.0, *) {
+        imageView.addSymbolEffect(.bounce)
+      }
+      onAction()
+    }
+  }
+
+  private func updateAppearance() {
+    let config = NSImage.SymbolConfiguration(pointSize: symbolFontSize, weight: .semibold)
+    imageView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: helpText)?
+      .withSymbolConfiguration(config)
+    let tint = tintOverride ?? (isSelected ? NSColor.controlAccentColor : NSColor.white.withAlphaComponent(0.9))
+    imageView.contentTintColor = tint
+    lockBadgeView.isHidden = !isLocked
+    alphaValue = isDisabled ? 0.45 : 1.0
+    setAccessibilityLabel(helpText)
+    setAccessibilityEnabled(!isDisabled)
+  }
+
+  private func showTooltip() {
+    guard !helpText.isEmpty else { return }
+    if tooltipView == nil {
+      let bubble = HoverTooltipBubbleView(text: helpText)
+      bubble.alphaValue = 0
+      addSubview(bubble)
+      tooltipView = bubble
+    }
+    tooltipView?.text = helpText
+    layoutTooltipIfVisible()
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = 0.12
+      tooltipView?.animator().alphaValue = 1
+    }
+  }
+
+  private func hideTooltip() {
+    guard let tooltipView else { return }
+    NSAnimationContext.runAnimationGroup({ context in
+      context.duration = 0.10
+      tooltipView.animator().alphaValue = 0
+    }, completionHandler: { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, !self.isHovered else { return }
+        self.tooltipView?.removeFromSuperview()
+        self.tooltipView = nil
+      }
+    })
+  }
+
+  private func layoutTooltipIfVisible() {
+    guard let tooltipView else { return }
+    tooltipView.layoutSubtreeIfNeeded()
+    let size = tooltipView.fittingSize
+    tooltipView.frame = CGRect(
+      x: floor((bounds.width - size.width) * 0.5),
+      y: bounds.height + 10,
+      width: ceil(size.width),
+      height: ceil(size.height)
+    )
   }
 }
 
-@MainActor
-struct HoverTooltipLabel: View {
-  let text: String
+// MARK: - Toolbar Separator
 
-  var body: some View {
-    Text(text)
-      .font(.system(size: 12, weight: .medium))
-      .foregroundStyle(.white)
-      .lineLimit(1)
-      .padding(.horizontal, 9)
-      .padding(.vertical, 6)
-      .background(
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .fill(Color.black.opacity(0.78))
-          .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-              .stroke(Color.white.opacity(0.14), lineWidth: 1)
-          )
-      )
-      .allowsHitTesting(false)
-      .fixedSize()
-      .shadow(color: Color.black.opacity(0.26), radius: 8, y: 3)
+final class ToolbarSeparatorView: NSView {
+  private let fillColor: NSColor
+  private let heightValue: CGFloat
+
+  init(color: NSColor = NSColor.white.withAlphaComponent(0.18), height: CGFloat = 20) {
+    self.fillColor = color
+    self.heightValue = height
+    super.init(frame: CGRect(x: 0, y: 0, width: 1, height: height))
+    wantsLayer = true
+    layer?.backgroundColor = color.cgColor
+    translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      widthAnchor.constraint(equalToConstant: 1),
+      heightAnchor.constraint(equalToConstant: height),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override var intrinsicContentSize: NSSize {
+    NSSize(width: 1, height: heightValue)
+  }
+
+  override func updateLayer() {
+    super.updateLayer()
+    layer?.backgroundColor = fillColor.cgColor
   }
 }
 
-@MainActor
-struct NativeColorWell: NSViewRepresentable {
-  @Binding var color: NSColor
-
-  func makeCoordinator() -> Coordinator {
-    Coordinator(color: $color)
-  }
-
-  func makeNSView(context: Context) -> NSColorWell {
-    let well = ElevatedColorWell(frame: NSRect(x: 0, y: 0, width: 30, height: 24))
-    well.color = color
-    well.isBordered = true
-    well.wantsLayer = true
-    well.layer?.cornerRadius = 5
-    well.layer?.masksToBounds = true
-    well.target = context.coordinator
-    well.action = #selector(Coordinator.didChange(_:))
-    return well
-  }
-
-  func updateNSView(_ nsView: NSColorWell, context _: Context) {
-    let rgb = color.usingColorSpace(.deviceRGB) ?? color
-    if nsView.color != rgb {
-      nsView.color = rgb
-    }
-  }
-
-  @MainActor final class Coordinator: NSObject {
-    private var color: Binding<NSColor>
-
-    init(color: Binding<NSColor>) {
-      self.color = color
-    }
-
-    @objc
-    func didChange(_ sender: NSColorWell) {
-      color.wrappedValue = sender.color.usingColorSpace(.deviceRGB) ?? sender.color
-    }
-  }
-}
+// MARK: - Elevated Color Well
 
 final class ElevatedColorWell: NSColorWell {
+  var onColorChange: ((NSColor) -> Void)?
+
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    target = self
+    action = #selector(colorWellChanged)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
   override func activate(_ exclusive: Bool) {
     super.activate(exclusive)
     elevateColorPanel()
@@ -391,11 +730,577 @@ final class ElevatedColorWell: NSColorWell {
     elevateColorPanel()
   }
 
+  @objc
+  private func colorWellChanged() {
+    let rgb = color.usingColorSpace(.deviceRGB) ?? color
+    onColorChange?(rgb)
+  }
+
   private func elevateColorPanel() {
     let panel = NSColorPanel.shared
     panel.level = .screenSaver
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     panel.orderFrontRegardless()
     NSApp.activate(ignoringOtherApps: true)
+  }
+}
+
+// MARK: - Appearance-Aware Card & Grouped Section Views
+
+final class AppKitCardView: NSView {
+  var fillColorProvider: () -> NSColor
+  var borderColorProvider: () -> NSColor
+  var borderWidthValue: CGFloat
+  var cornerRadiusValue: CGFloat
+
+  init(
+    cornerRadius: CGFloat = 10,
+    borderWidth: CGFloat = 0.5,
+    fillColor: @escaping () -> NSColor = { NSColor.controlBackgroundColor },
+    borderColor: @escaping () -> NSColor = { NSColor.separatorColor }
+  ) {
+    self.cornerRadiusValue = cornerRadius
+    self.borderWidthValue = borderWidth
+    self.fillColorProvider = fillColor
+    self.borderColorProvider = borderColor
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.cornerRadius = cornerRadius
+    layer?.cornerCurve = .continuous
+    layer?.borderWidth = borderWidth
+    layer?.masksToBounds = true
+    applyColors()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    applyColors()
+  }
+
+  override func updateLayer() {
+    super.updateLayer()
+    applyColors()
+  }
+
+  func applyColors() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer?.backgroundColor = fillColorProvider().cgColor
+      layer?.borderColor = borderColorProvider().cgColor
+      layer?.borderWidth = borderWidthValue
+      layer?.cornerRadius = cornerRadiusValue
+    }
+  }
+}
+
+final class HairlineDividerView: NSView {
+  private let colorProvider: () -> NSColor
+
+  init(color: @escaping () -> NSColor = { NSColor.separatorColor.withAlphaComponent(0.65) }) {
+    self.colorProvider = color
+    super.init(frame: .zero)
+    wantsLayer = true
+    translatesAutoresizingMaskIntoConstraints = false
+    heightAnchor.constraint(equalToConstant: 1).isActive = true
+    applyColor()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    applyColor()
+  }
+
+  private func applyColor() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer?.backgroundColor = colorProvider().cgColor
+    }
+  }
+}
+
+/// Native macOS grouped-settings section with optional header, rounded card of divider-separated rows, and optional footer.
+@MainActor
+final class GroupedFormSectionView: NSView {
+  private let outerStack = NSStackView()
+  private let cardView: AppKitCardView
+  private let rowsStack = NSStackView()
+  private var rowViews: [NSView] = []
+
+  init(
+    headerTitle: String? = nil,
+    headerView: NSView? = nil,
+    footerText: String? = nil,
+    rows: [NSView] = [],
+    rowHorizontalInset: CGFloat = 14,
+    rowVerticalInset: CGFloat = 10
+  ) {
+    cardView = AppKitCardView(
+      cornerRadius: 10,
+      borderWidth: 0.5,
+      fillColor: { NSColor.controlBackgroundColor },
+      borderColor: { NSColor.labelColor.withAlphaComponent(0.10) }
+    )
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+
+    outerStack.orientation = .vertical
+    outerStack.alignment = .leading
+    outerStack.spacing = 6
+    outerStack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(outerStack)
+
+    if let headerView {
+      headerView.translatesAutoresizingMaskIntoConstraints = false
+      outerStack.addArrangedSubview(headerView)
+      headerView.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+    } else if let headerTitle {
+      let headerLabel = AppKitUI.makeLabel(
+        headerTitle,
+        font: .systemFont(ofSize: 13, weight: .semibold),
+        color: .labelColor
+      )
+      let wrapper = NSView()
+      wrapper.translatesAutoresizingMaskIntoConstraints = false
+      wrapper.addSubview(headerLabel)
+      NSLayoutConstraint.activate([
+        headerLabel.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 4),
+        headerLabel.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -4),
+        headerLabel.topAnchor.constraint(equalTo: wrapper.topAnchor),
+        headerLabel.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+      ])
+      outerStack.addArrangedSubview(wrapper)
+      wrapper.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+    }
+
+    cardView.translatesAutoresizingMaskIntoConstraints = false
+    rowsStack.orientation = .vertical
+    rowsStack.alignment = .leading
+    rowsStack.spacing = 0
+    rowsStack.translatesAutoresizingMaskIntoConstraints = false
+    cardView.addSubview(rowsStack)
+
+    NSLayoutConstraint.activate([
+      rowsStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+      rowsStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+      rowsStack.topAnchor.constraint(equalTo: cardView.topAnchor),
+      rowsStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
+    ])
+
+    outerStack.addArrangedSubview(cardView)
+    cardView.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+
+    for row in rows {
+      addRow(row, horizontalInset: rowHorizontalInset, verticalInset: rowVerticalInset)
+    }
+
+    if let footerText, !footerText.isEmpty {
+      let footerLabel = AppKitUI.makeWrappingLabel(
+        footerText,
+        font: .systemFont(ofSize: 11),
+        color: .secondaryLabelColor
+      )
+      let wrapper = NSView()
+      wrapper.translatesAutoresizingMaskIntoConstraints = false
+      wrapper.addSubview(footerLabel)
+      NSLayoutConstraint.activate([
+        footerLabel.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 4),
+        footerLabel.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -4),
+        footerLabel.topAnchor.constraint(equalTo: wrapper.topAnchor),
+        footerLabel.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+      ])
+      outerStack.addArrangedSubview(wrapper)
+      wrapper.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+    }
+
+    NSLayoutConstraint.activate([
+      outerStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+      outerStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+      outerStack.topAnchor.constraint(equalTo: topAnchor),
+      outerStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  func addRow(_ row: NSView, horizontalInset: CGFloat = 14, verticalInset: CGFloat = 10) {
+    if !rowViews.isEmpty {
+      let dividerContainer = NSView()
+      dividerContainer.translatesAutoresizingMaskIntoConstraints = false
+      let divider = HairlineDividerView()
+      dividerContainer.addSubview(divider)
+      NSLayoutConstraint.activate([
+        divider.leadingAnchor.constraint(equalTo: dividerContainer.leadingAnchor, constant: horizontalInset),
+        divider.trailingAnchor.constraint(equalTo: dividerContainer.trailingAnchor, constant: -horizontalInset),
+        divider.topAnchor.constraint(equalTo: dividerContainer.topAnchor),
+        divider.bottomAnchor.constraint(equalTo: dividerContainer.bottomAnchor),
+      ])
+      rowsStack.addArrangedSubview(dividerContainer)
+      dividerContainer.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+    }
+
+    let container = NSView()
+    container.translatesAutoresizingMaskIntoConstraints = false
+    row.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(row)
+    NSLayoutConstraint.activate([
+      row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: horizontalInset),
+      row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -horizontalInset),
+      row.topAnchor.constraint(equalTo: container.topAnchor, constant: verticalInset),
+      row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -verticalInset),
+    ])
+    rowsStack.addArrangedSubview(container)
+    container.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+    rowViews.append(row)
+  }
+}
+
+// MARK: - Closure Controls
+
+@MainActor
+final class ClosureButton: NSButton {
+  private var handler: (() -> Void)?
+
+  init(
+    title: String = "",
+    image: NSImage? = nil,
+    bezelStyle: NSButton.BezelStyle = .rounded,
+    onAction: @escaping () -> Void
+  ) {
+    self.handler = onAction
+    super.init(frame: .zero)
+    self.title = title
+    if let image {
+      self.image = image
+    }
+    self.bezelStyle = bezelStyle
+    self.setButtonType(.momentaryPushIn)
+    self.target = self
+    self.action = #selector(handleAction)
+    translatesAutoresizingMaskIntoConstraints = false
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  @objc
+  private func handleAction() {
+    handler?()
+  }
+}
+
+@MainActor
+final class ClosureSwitch: NSSwitch {
+  private var onToggle: ((Bool) -> Void)?
+
+  init(isOn: Bool, onToggle: @escaping (Bool) -> Void) {
+    self.onToggle = onToggle
+    super.init(frame: .zero)
+    self.state = isOn ? .on : .off
+    self.target = self
+    self.action = #selector(handleToggle)
+    translatesAutoresizingMaskIntoConstraints = false
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  @objc
+  private func handleToggle() {
+    onToggle?(state == .on)
+  }
+}
+
+@MainActor
+final class ClosureCheckbox: NSButton {
+  private var onToggle: ((Bool) -> Void)?
+
+  init(title: String = "", isOn: Bool, onToggle: @escaping (Bool) -> Void) {
+    self.onToggle = onToggle
+    super.init(frame: .zero)
+    self.setButtonType(.switch)
+    self.title = title
+    self.state = isOn ? .on : .off
+    self.target = self
+    self.action = #selector(handleToggle)
+    translatesAutoresizingMaskIntoConstraints = false
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  @objc
+  private func handleToggle() {
+    onToggle?(state == .on)
+  }
+}
+
+@MainActor
+final class ClosurePopUpButton: NSPopUpButton {
+  private var onSelectIndex: ((Int) -> Void)?
+
+  init(titles: [String], selectedIndex: Int, onSelectIndex: @escaping (Int) -> Void) {
+    self.onSelectIndex = onSelectIndex
+    super.init(frame: .zero, pullsDown: false)
+    addItems(withTitles: titles)
+    if selectedIndex >= 0, selectedIndex < titles.count {
+      selectItem(at: selectedIndex)
+    }
+    target = self
+    action = #selector(handleChange)
+    translatesAutoresizingMaskIntoConstraints = false
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  @objc
+  private func handleChange() {
+    onSelectIndex?(indexOfSelectedItem)
+  }
+}
+
+@MainActor
+final class ClosureSlider: NSSlider {
+  private var onChange: ((Double) -> Void)?
+  private let step: Double?
+
+  init(
+    value: Double,
+    range: ClosedRange<Double>,
+    step: Double? = nil,
+    onChange: @escaping (Double) -> Void
+  ) {
+    self.step = step
+    self.onChange = onChange
+    super.init(frame: .zero)
+    minValue = range.lowerBound
+    maxValue = range.upperBound
+    doubleValue = value
+    isContinuous = true
+    target = self
+    action = #selector(handleChange)
+    translatesAutoresizingMaskIntoConstraints = false
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  @objc
+  private func handleChange() {
+    var value = doubleValue
+    if let step, step > 0 {
+      value = (value / step).rounded() * step
+      value = min(maxValue, max(minValue, value))
+    }
+    onChange?(value)
+  }
+}
+
+// MARK: - AppKit UI Factories
+
+@MainActor
+enum AppKitUI {
+  static func makeLabel(
+    _ text: String,
+    font: NSFont = .systemFont(ofSize: NSFont.systemFontSize),
+    color: NSColor = .labelColor,
+    alignment: NSTextAlignment = .left
+  ) -> NSTextField {
+    let label = NSTextField(labelWithString: text)
+    label.font = font
+    label.textColor = color
+    label.alignment = alignment
+    label.lineBreakMode = .byTruncatingTail
+    label.translatesAutoresizingMaskIntoConstraints = false
+    return label
+  }
+
+  static func makeWrappingLabel(
+    _ text: String,
+    font: NSFont = .systemFont(ofSize: NSFont.systemFontSize),
+    color: NSColor = .labelColor,
+    alignment: NSTextAlignment = .left
+  ) -> NSTextField {
+    let label = NSTextField(wrappingLabelWithString: text)
+    label.font = font
+    label.textColor = color
+    label.alignment = alignment
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    return label
+  }
+
+  static func makeSymbolImageView(
+    _ symbolName: String,
+    pointSize: CGFloat,
+    weight: NSFont.Weight = .regular,
+    tintColor: NSColor? = nil,
+    accessibilityDescription: String? = nil
+  ) -> NSImageView {
+    let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+    let imageView = NSImageView()
+    imageView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityDescription)?
+      .withSymbolConfiguration(config)
+    imageView.contentTintColor = tintColor
+    imageView.imageAlignment = .alignCenter
+    imageView.imageScaling = .scaleNone
+    imageView.translatesAutoresizingMaskIntoConstraints = false
+    return imageView
+  }
+
+  static func makeSpacer(orientation: NSLayoutConstraint.Orientation = .horizontal) -> NSView {
+    let spacer = NSView()
+    spacer.translatesAutoresizingMaskIntoConstraints = false
+    spacer.setContentHuggingPriority(.defaultLow, for: orientation)
+    spacer.setContentCompressionResistancePriority(.defaultLow, for: orientation)
+    return spacer
+  }
+
+  static func makeLabeledRow(
+    title: String,
+    control: NSView,
+    titleWidth: CGFloat? = nil
+  ) -> NSView {
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 10
+    row.translatesAutoresizingMaskIntoConstraints = false
+
+    let label = makeLabel(title, font: .systemFont(ofSize: 13), color: .labelColor)
+    if let titleWidth {
+      label.widthAnchor.constraint(equalToConstant: titleWidth).isActive = true
+    }
+
+    row.addArrangedSubview(label)
+    row.addArrangedSubview(makeSpacer())
+    row.addArrangedSubview(control)
+    return row
+  }
+
+  static func makeSwitchRow(
+    title: String,
+    isOn: Bool,
+    isEnabled: Bool = true,
+    controlSize: NSControl.ControlSize = .small,
+    onToggle: @escaping (Bool) -> Void
+  ) -> NSView {
+    let toggle = ClosureSwitch(isOn: isOn, onToggle: onToggle)
+    toggle.controlSize = controlSize
+    toggle.isEnabled = isEnabled
+    let row = makeLabeledRow(title: title, control: toggle)
+    if !isEnabled {
+      row.alphaValue = 0.55
+    }
+    return row
+  }
+
+  static func makeContentUnavailableView(
+    symbol: String,
+    title: String,
+    description: String
+  ) -> NSView {
+    let stack = NSStackView()
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.spacing = 8
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    let icon = makeSymbolImageView(symbol, pointSize: 28, weight: .regular, tintColor: .secondaryLabelColor)
+    let titleLabel = makeLabel(title, font: .systemFont(ofSize: 15, weight: .semibold), color: .labelColor, alignment: .center)
+    let descLabel = makeWrappingLabel(description, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, alignment: .center)
+
+    stack.addArrangedSubview(icon)
+    stack.addArrangedSubview(titleLabel)
+    stack.addArrangedSubview(descLabel)
+
+    let wrapper = NSView()
+    wrapper.translatesAutoresizingMaskIntoConstraints = false
+    wrapper.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 16),
+      stack.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -16),
+      stack.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 18),
+      stack.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -18),
+    ])
+    return wrapper
+  }
+
+  static func makeScrollableDocumentView(
+    content: NSView,
+    maxContentWidth: CGFloat? = nil,
+    edgeInsets: NSEdgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+  ) -> NSScrollView {
+    let scrollView = NSScrollView()
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.drawsBackground = false
+    scrollView.hasVerticalScroller = true
+    scrollView.hasHorizontalScroller = false
+    scrollView.autohidesScrollers = true
+    scrollView.borderType = .noBorder
+
+    let clipView = FlippedClipView()
+    clipView.drawsBackground = false
+    scrollView.contentView = clipView
+
+    let documentView = FlippedView()
+    documentView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.documentView = documentView
+
+    content.translatesAutoresizingMaskIntoConstraints = false
+    documentView.addSubview(content)
+
+    var constraints: [NSLayoutConstraint] = [
+      documentView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+      documentView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+      documentView.topAnchor.constraint(equalTo: clipView.topAnchor),
+      documentView.widthAnchor.constraint(equalTo: clipView.widthAnchor),
+      content.topAnchor.constraint(equalTo: documentView.topAnchor, constant: edgeInsets.top),
+      content.bottomAnchor.constraint(equalTo: documentView.bottomAnchor, constant: -edgeInsets.bottom),
+      content.centerXAnchor.constraint(equalTo: documentView.centerXAnchor),
+      content.leadingAnchor.constraint(greaterThanOrEqualTo: documentView.leadingAnchor, constant: edgeInsets.left),
+      content.trailingAnchor.constraint(lessThanOrEqualTo: documentView.trailingAnchor, constant: -edgeInsets.right),
+    ]
+
+    if let maxContentWidth {
+      let widthFill = content.widthAnchor.constraint(
+        equalTo: documentView.widthAnchor,
+        constant: -(edgeInsets.left + edgeInsets.right)
+      )
+      widthFill.priority = .defaultHigh
+      constraints.append(widthFill)
+      constraints.append(content.widthAnchor.constraint(lessThanOrEqualToConstant: maxContentWidth))
+    } else {
+      constraints.append(
+        content.widthAnchor.constraint(
+          equalTo: documentView.widthAnchor,
+          constant: -(edgeInsets.left + edgeInsets.right)
+        )
+      )
+    }
+
+    NSLayoutConstraint.activate(constraints)
+    return scrollView
   }
 }

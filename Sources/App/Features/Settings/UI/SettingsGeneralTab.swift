@@ -1,258 +1,331 @@
 import AppKit
-import SwiftUI
+import Combine
 
 @MainActor
-extension SettingsView {
-  var languageSection: some View {
-    Section {
-      LabeledContent(localized("Language")) {
-        Picker(localized("App Language"), selection: appLanguageBinding) {
-          ForEach(AppLanguage.allCases) { language in
-            Text(languageLabel(for: language)).tag(language)
-          }
-        }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .frame(width: 220, alignment: .trailing)
+final class SettingsGeneralTabViewController: SettingsFormTabViewController {
+  private let launchAtLoginController: LaunchAtLoginController
+  private var isRecordingShortcut = false
+  private weak var shortcutField: ShortcutRecorderTextField?
+
+  init(
+    settings: AppSettings,
+    localizer: AppLocalizer,
+    launchAtLoginController: LaunchAtLoginController
+  ) {
+    self.launchAtLoginController = launchAtLoginController
+    super.init(settings: settings, localizer: localizer)
+  }
+
+  override func observeCommonChanges() {
+    super.observeCommonChanges()
+    launchAtLoginController.objectWillChange
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        self?.rebuildSections()
       }
-    } header: {
-      Text(localized("App Language"))
-    } footer: {
-      Text(localized("System Default follows your macOS language."))
-    }
+      .store(in: &cancellables)
   }
 
-  var shortcutSection: some View {
-    Section {
-      LabeledContent(localized("Shortcut")) {
-        ShortcutRecorderFieldRepresentable(
-          displayText: settings.captureShortcutDisplay,
-          isRecording: $isRecordingShortcut,
-          onCapture: { keyCode, flags in
-            settings.setCaptureShortcut(keyCode: keyCode, modifierFlags: flags)
-          }
-        )
-        .frame(width: 240)
-        .frame(minHeight: 28)
+  override func viewDidAppear() {
+    super.viewDidAppear()
+    launchAtLoginController.refresh()
+  }
+
+  override func buildSections() -> [NSView] {
+    [
+      makeLanguageSection(),
+      makeStartupSection(),
+      makeShortcutSection(),
+      makeCaptureDefaultsSection(),
+      makeScreenshotSavingSection(),
+      makeVideoSavingSection(),
+    ]
+  }
+
+  private func makeLanguageSection() -> NSView {
+    let pickerRow = makePickerRow(
+      label: localized("Language"),
+      popupWidth: 220,
+      options: AppLanguage.allCases,
+      selected: settings.appLanguage,
+      titleForOption: { [weak self] language in
+        guard let self else { return language.nativeDisplayName }
+        return language == .system ? self.localized(language.nativeDisplayName) : language.nativeDisplayName
+      },
+      onSelect: { [weak self] language in
+        self?.settings.setAppLanguage(language)
       }
+    )
 
-      HStack(spacing: 8) {
-        Button(localized(isRecordingShortcut ? "Stop" : "Record")) {
-          isRecordingShortcut.toggle()
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(isRecordingShortcut ? .red : .accentColor)
+    return GroupedFormSectionView(
+      headerTitle: localized("App Language"),
+      footerText: localized("System Default follows your macOS language."),
+      rows: [pickerRow]
+    )
+  }
 
-        Button(localized("Reset")) {
-          settings.resetCaptureShortcut()
-          isRecordingShortcut = false
-        }
-        .buttonStyle(.bordered)
+  private func makeStartupSection() -> NSView {
+    let toggleRow = AppKitUI.makeSwitchRow(
+      title: localized("Start VivyShot at login"),
+      isOn: launchAtLoginController.isEnabled,
+      controlSize: .small
+    ) { [weak self] enabled in
+      self?.launchAtLoginController.setEnabled(enabled)
+    }
 
-        Spacer(minLength: 0)
+    return GroupedFormSectionView(
+      headerTitle: localized("Startup"),
+      footerText: launchAtLoginController.detailText
+        ?? localized("Automatically launches the menu bar app after you sign in."),
+      rows: [toggleRow]
+    )
+  }
+
+  private func makeShortcutSection() -> NSView {
+    let field = ShortcutRecorderTextField(frame: .zero)
+    field.displayString = settings.captureShortcutDisplay
+    field.stringValue = isRecordingShortcut ? "Press Shortcut" : settings.captureShortcutDisplay
+    field.widthAnchor.constraint(equalToConstant: 240).isActive = true
+    field.heightAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
+    field.onCapture = { [weak self] keyCode, flags in
+      guard let self else { return }
+      self.isRecordingShortcut = false
+      self.settings.setCaptureShortcut(keyCode: keyCode, modifierFlags: flags)
+    }
+    field.onRecordingChange = { [weak self] active in
+      guard let self, self.isRecordingShortcut != active else { return }
+      self.isRecordingShortcut = active
+      self.rebuildSections()
+    }
+    shortcutField = field
+
+    if isRecordingShortcut {
+      DispatchQueue.main.async { [weak field] in
+        guard let field else { return }
+        field.isRecording = true
+        field.window?.makeFirstResponder(field)
       }
-    } header: {
-      Text(localized("Capture Shortcut"))
-    } footer: {
-      Text(
-        localized(
-          isRecordingShortcut
-            ? "Press the shortcut you want to use now. Esc cancels."
-            : "Used to start capture from anywhere. Hold Command, Shift, Option, or Control while pressing a key."
-        )
-      )
     }
+
+    let fieldRow = AppKitUI.makeLabeledRow(title: localized("Shortcut"), control: field)
+
+    let recordButton = ClosureButton(title: localized(isRecordingShortcut ? "Stop" : "Record")) { [weak self] in
+      guard let self else { return }
+      self.isRecordingShortcut.toggle()
+      self.rebuildSections()
+    }
+    recordButton.bezelColor = isRecordingShortcut ? .systemRed : .controlAccentColor
+
+    let resetButton = ClosureButton(title: localized("Reset")) { [weak self] in
+      guard let self else { return }
+      self.isRecordingShortcut = false
+      self.settings.resetCaptureShortcut()
+    }
+
+    let buttonsRow = NSStackView(views: [recordButton, resetButton, AppKitUI.makeSpacer()])
+    buttonsRow.orientation = .horizontal
+    buttonsRow.alignment = .centerY
+    buttonsRow.spacing = 8
+    buttonsRow.translatesAutoresizingMaskIntoConstraints = false
+
+    let footer = localized(
+      isRecordingShortcut
+        ? "Press the shortcut you want to use now. Esc cancels."
+        : "Used to start capture from anywhere. Hold Command, Shift, Option, or Control while pressing a key."
+    )
+
+    return GroupedFormSectionView(
+      headerTitle: localized("Capture Shortcut"),
+      footerText: footer,
+      rows: [fieldRow, buttonsRow]
+    )
   }
 
-  var startupSection: some View {
-    Section {
-      Toggle(localized("Start VivyShot at login"), isOn: launchAtLoginBinding)
-        .toggleStyle(.switch)
-        .controlSize(.small)
-    } header: {
-      Text(localized("Startup"))
-    } footer: {
-      Text(
-        launchAtLoginController.detailText
-          ?? localized("Automatically launches the menu bar app after you sign in.")
-      )
+  private func makeCaptureDefaultsSection() -> NSView {
+    let showHelperRow = AppKitUI.makeSwitchRow(
+      title: localized("Show Capture Helper"),
+      isOn: settings.captureShowHelper,
+      controlSize: .small
+    ) { [weak self] value in
+      self?.settings.setCaptureShowHelper(value)
     }
+
+    let smartWindowRow = AppKitUI.makeSwitchRow(
+      title: localized("Smart Window Selection"),
+      isOn: settings.captureSmartWindowSelectionEnabled,
+      controlSize: .small
+    ) { [weak self] value in
+      self?.settings.setCaptureSmartWindowSelectionEnabled(value)
+    }
+
+    let startInRow = makePickerRow(
+      label: localized("Start In"),
+      popupWidth: 220,
+      options: CaptureContentType.allCases,
+      selected: settings.defaultCaptureType,
+      titleForOption: \.title
+    ) { [weak self] type in
+      self?.settings.setDefaultCaptureType(type)
+    }
+
+    return GroupedFormSectionView(
+      headerTitle: localized("Capture Defaults"),
+      footerText: localized("Turn off smart window selection if you prefer to draw an area before choosing a window."),
+      rows: [showHelperRow, smartWindowRow, startInRow]
+    )
   }
 
-  var captureDefaultsSection: some View {
-    Section {
-      Toggle(localized("Show Capture Helper"), isOn: captureShowHelperBinding)
-        .toggleStyle(.switch)
-        .controlSize(.small)
+  private func makeScreenshotSavingSection() -> NSView {
+    let hasLocation = settings.defaultSaveDirectoryURL != nil
+    let folderRow = makeSaveFolderRow(
+      title: localized("Folder"),
+      displayText: saveDirectoryDisplay(settings.defaultSaveDirectoryURL),
+      hasLocation: hasLocation,
+      choose: { [weak self] in self?.chooseDefaultSaveDirectory() },
+      reveal: { [weak self] in self?.revealDefaultSaveDirectoryInFinder() },
+      clear: { [weak self] in self?.settings.setDefaultSaveDirectory(nil) }
+    )
 
-      Toggle(localized("Smart Window Selection"), isOn: captureSmartWindowSelectionBinding)
-        .toggleStyle(.switch)
-        .controlSize(.small)
-
-      LabeledContent(localized("Start In")) {
-        Picker(localized("Default Capture Type"), selection: defaultCaptureTypeBinding) {
-          ForEach(CaptureContentType.allCases) { type in
-            Text(type.title).tag(type)
-          }
-        }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .frame(width: 220, alignment: .trailing)
-      }
-    } header: {
-      Text(localized("Capture Defaults"))
-    } footer: {
-      Text(localized("Turn off smart window selection if you prefer to draw an area before choosing a window."))
+    let alwaysSaveRow = AppKitUI.makeSwitchRow(
+      title: localized("Save screenshots without asking"),
+      isOn: settings.alwaysSaveToDefaultDirectory,
+      isEnabled: hasLocation,
+      controlSize: .small
+    ) { [weak self] value in
+      self?.settings.setAlwaysSaveToDefaultDirectory(value)
     }
+
+    let saveCopiedRow = AppKitUI.makeSwitchRow(
+      title: localized("Also save copied screenshots"),
+      isOn: settings.saveCopiedScreenshotsToDefaultDirectory,
+      isEnabled: hasLocation,
+      controlSize: .small
+    ) { [weak self] value in
+      self?.settings.setSaveCopiedScreenshotsToDefaultDirectory(value)
+    }
+
+    return GroupedFormSectionView(
+      headerTitle: localized("Screenshot Saving"),
+      footerText: localized("Choose where screenshot Save and copied-screenshot auto-saves write files."),
+      rows: [folderRow, alwaysSaveRow, saveCopiedRow]
+    )
   }
 
-  var savingSection: some View {
-    Group {
-      screenshotSavingSection
-      videoSavingSection
+  private func makeVideoSavingSection() -> NSView {
+    let hasLocation = settings.videoSaveDirectoryURL != nil
+    let folderRow = makeSaveFolderRow(
+      title: localized("Folder"),
+      displayText: saveDirectoryDisplay(settings.videoSaveDirectoryURL),
+      hasLocation: hasLocation,
+      choose: { [weak self] in self?.chooseVideoSaveDirectory() },
+      reveal: { [weak self] in self?.revealVideoSaveDirectoryInFinder() },
+      clear: { [weak self] in self?.settings.setVideoSaveDirectory(nil) }
+    )
+
+    let skipDialogRow = AppKitUI.makeSwitchRow(
+      title: localized("Save videos without asking"),
+      isOn: settings.videoSaveSkipsDialog,
+      isEnabled: hasLocation,
+      controlSize: .small
+    ) { [weak self] value in
+      self?.settings.setVideoSaveSkipsDialog(value)
     }
+
+    let saveCopiedRow = AppKitUI.makeSwitchRow(
+      title: localized("Also save copied videos"),
+      isOn: settings.saveCopiedVideosToDefaultDirectory,
+      isEnabled: hasLocation,
+      controlSize: .small
+    ) { [weak self] value in
+      self?.settings.setSaveCopiedVideosToDefaultDirectory(value)
+    }
+
+    let noteLabel = AppKitUI.makeWrappingLabel(
+      localized("When enabled, the post-recording Save menu writes to the video folder instead of opening the save dialog."),
+      font: .systemFont(ofSize: 11.5),
+      color: .secondaryLabelColor
+    )
+
+    return GroupedFormSectionView(
+      headerTitle: localized("Video Saving"),
+      footerText: localized("Video exports still use the selected Save menu format, such as MP4, MOV, or GIF."),
+      rows: [folderRow, skipDialogRow, saveCopiedRow, noteLabel]
+    )
   }
 
-  var screenshotSavingSection: some View {
-    let hasScreenshotSaveLocation = settings.defaultSaveDirectoryURL != nil
-
-    return Section {
-      saveFolderRow(
-        title: localized("Folder"),
-        displayText: defaultSaveDirectoryDisplay,
-        hasLocation: hasScreenshotSaveLocation,
-        choose: chooseDefaultSaveDirectory,
-        reveal: revealDefaultSaveDirectoryInFinder,
-        clear: { settings.setDefaultSaveDirectory(nil) }
-      )
-
-      Toggle(localized("Save screenshots without asking"), isOn: alwaysSaveToDefaultDirectoryBinding)
-        .toggleStyle(.switch)
-        .disabled(!hasScreenshotSaveLocation)
-
-      Toggle(localized("Also save copied screenshots"), isOn: saveCopiedScreenshotsToDefaultDirectoryBinding)
-        .toggleStyle(.switch)
-        .disabled(!hasScreenshotSaveLocation)
-    } header: {
-      Text(localized("Screenshot Saving"))
-    } footer: {
-      Text(localized("Choose where screenshot Save and copied-screenshot auto-saves write files."))
-    }
-  }
-
-  var videoSavingSection: some View {
-    let hasVideoSaveLocation = settings.videoSaveDirectoryURL != nil
-
-    return Section {
-      saveFolderRow(
-        title: localized("Folder"),
-        displayText: videoSaveDirectoryDisplay,
-        hasLocation: hasVideoSaveLocation,
-        choose: chooseVideoSaveDirectory,
-        reveal: revealVideoSaveDirectoryInFinder,
-        clear: { settings.setVideoSaveDirectory(nil) }
-      )
-
-      Toggle(localized("Save videos without asking"), isOn: videoSaveSkipsDialogBinding)
-        .toggleStyle(.switch)
-        .disabled(!hasVideoSaveLocation)
-
-      Toggle(localized("Also save copied videos"), isOn: saveCopiedVideosToDefaultDirectoryBinding)
-        .toggleStyle(.switch)
-        .disabled(!hasVideoSaveLocation)
-
-      Text(localized("When enabled, the post-recording Save menu writes to the video folder instead of opening the save dialog."))
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-    } header: {
-      Text(localized("Video Saving"))
-    } footer: {
-      Text(localized("Video exports still use the selected Save menu format, such as MP4, MOV, or GIF."))
-    }
-  }
-
-  func saveFolderRow(
+  private func makeSaveFolderRow(
     title: String,
     displayText: String,
     hasLocation: Bool,
     choose: @escaping () -> Void,
     reveal: @escaping () -> Void,
     clear: @escaping () -> Void
-  ) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      LabeledContent(title) {
-        Text(displayText)
-          .font(.system(.callout, design: .monospaced))
-          .foregroundStyle(hasLocation ? .primary : .secondary)
-          .lineLimit(2)
-          .multilineTextAlignment(.trailing)
-      }
+  ) -> NSView {
+    let stack = NSStackView()
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 8
+    stack.translatesAutoresizingMaskIntoConstraints = false
 
-      HStack(spacing: 8) {
-        Button(localized(hasLocation ? "Change…" : "Choose Folder…"), action: choose)
-        .buttonStyle(.bordered)
+    let pathLabel = AppKitUI.makeWrappingLabel(
+      displayText,
+      font: .monospacedSystemFont(ofSize: 12, weight: .regular),
+      color: hasLocation ? .labelColor : .secondaryLabelColor,
+      alignment: .right
+    )
+    pathLabel.maximumNumberOfLines = 2
+    let topRow = AppKitUI.makeLabeledRow(title: title, control: pathLabel)
+    stack.addArrangedSubview(topRow)
+    topRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        if hasLocation {
-          Button(localized("Show in Finder"), action: reveal)
-            .buttonStyle(.bordered)
-
-          Button(localized("Clear"), action: clear)
-            .buttonStyle(.bordered)
-        }
-
-        Spacer(minLength: 0)
-      }
+    let buttonsRow = NSStackView()
+    buttonsRow.orientation = .horizontal
+    buttonsRow.alignment = .centerY
+    buttonsRow.spacing = 8
+    buttonsRow.translatesAutoresizingMaskIntoConstraints = false
+    buttonsRow.addArrangedSubview(ClosureButton(title: localized(hasLocation ? "Change…" : "Choose Folder…"), onAction: choose))
+    if hasLocation {
+      buttonsRow.addArrangedSubview(ClosureButton(title: localized("Show in Finder"), onAction: reveal))
+      buttonsRow.addArrangedSubview(ClosureButton(title: localized("Clear"), onAction: clear))
     }
+    buttonsRow.addArrangedSubview(AppKitUI.makeSpacer())
+
+    stack.addArrangedSubview(buttonsRow)
+    buttonsRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    return stack
   }
 
-  var defaultSaveDirectoryDisplay: String {
-    saveDirectoryDisplay(settings.defaultSaveDirectoryURL)
-  }
-
-  var videoSaveDirectoryDisplay: String {
-    saveDirectoryDisplay(settings.videoSaveDirectoryURL)
-  }
-
-  func saveDirectoryDisplay(_ url: URL?) -> String {
+  private func saveDirectoryDisplay(_ url: URL?) -> String {
     guard let url else {
       return localized("No folder selected")
     }
     return (url.path as NSString).abbreviatingWithTildeInPath
   }
 
-  func languageLabel(for language: AppLanguage) -> String {
-    if language == .system {
-      return localized(language.nativeDisplayName)
-    }
-    return language.nativeDisplayName
-  }
-
-  func chooseDefaultSaveDirectory() {
+  private func chooseDefaultSaveDirectory() {
     let panel = saveDirectoryPanel(
       title: "Choose Default Save Folder",
       initialDirectory: settings.defaultSaveDirectoryURL,
       fallbackDirectory: FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
     )
-
     if panel.runModal() == .OK {
       settings.setDefaultSaveDirectory(panel.url)
     }
   }
 
-  func chooseVideoSaveDirectory() {
+  private func chooseVideoSaveDirectory() {
     let panel = saveDirectoryPanel(
       title: "Choose Video Save Folder",
       initialDirectory: settings.videoSaveDirectoryURL,
       fallbackDirectory: settings.defaultSaveDirectoryURL
         ?? FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
     )
-
     if panel.runModal() == .OK {
       settings.setVideoSaveDirectory(panel.url)
     }
   }
 
-  func saveDirectoryPanel(
+  private func saveDirectoryPanel(
     title: String.LocalizationValue,
     initialDirectory: URL?,
     fallbackDirectory: URL?
@@ -268,18 +341,13 @@ extension SettingsView {
     return panel
   }
 
-  func revealDefaultSaveDirectoryInFinder() {
-    guard let url = settings.defaultSaveDirectoryURL else {
-      return
-    }
+  private func revealDefaultSaveDirectoryInFinder() {
+    guard let url = settings.defaultSaveDirectoryURL else { return }
     NSWorkspace.shared.activateFileViewerSelecting([url])
   }
 
-  func revealVideoSaveDirectoryInFinder() {
-    guard let url = settings.videoSaveDirectoryURL else {
-      return
-    }
+  private func revealVideoSaveDirectoryInFinder() {
+    guard let url = settings.videoSaveDirectoryURL else { return }
     NSWorkspace.shared.activateFileViewerSelecting([url])
   }
-
 }

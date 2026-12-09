@@ -37,7 +37,7 @@ The product direction is straightforward:
 - Recording options for audio and input overlays
 
 ### Architecture
-- Native macOS app in SwiftUI and AppKit
+- Native macOS app in Swift and AppKit
 - Direct integration with ScreenCaptureKit, AVFoundation, CoreGraphics, and ImageIO
 - App-owned annotation, recording, review, export, settings, and store behavior
 
@@ -76,7 +76,7 @@ plutil -lint Resources/*.lproj/Localizable.strings
 ## Repository Layout
 
 ```text
-Sources/        # SwiftUI/AppKit macOS app sources
+Sources/        # AppKit macOS app sources
 Resources/      # App assets, localizations, privacy, and StoreKit config
 Config/         # Info.plist and entitlements
 Tests/          # Unit tests

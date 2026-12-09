@@ -1,6 +1,5 @@
 import AppKit
 import AVKit
-import SwiftUI
 import UniformTypeIdentifiers
 
 private enum PostRecordingReviewShortcut {
@@ -139,7 +138,7 @@ final class PostRecordingActionPanel: NSWindowController, NSWindowDelegate, NSTo
       reviewState: reviewState,
       thumbnail: thumbnail
     )
-    panel.contentView = NSHostingView(rootView: actionView)
+    panel.contentView = actionView
   }
 
   @available(*, unavailable)
@@ -159,6 +158,7 @@ final class PostRecordingActionPanel: NSWindowController, NSWindowDelegate, NSTo
   }
 
   func windowWillClose(_ notification: Notification) {
+    (window?.contentView as? PostRecordingActionView)?.tearDown()
     AppDockPresence.release(dockPresenceReason)
     onWindowClosed?()
   }

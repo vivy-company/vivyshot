@@ -1,82 +1,159 @@
-import SwiftUI
+import AppKit
+import Combine
+import StoreKit
 
 @MainActor
-struct PaywallView: View {
-  @ObservedObject var storeManager: StoreManager
-  @ObservedObject var localizer: AppLocalizer
+final class PaywallViewController: NSViewController {
+  let storeManager: StoreManager
+  let localizer: AppLocalizer
   let dismissPaywall: () -> Void
 
-  @State var selectedPlan: PlanKind = .lifetime
-  @State var showSuccess = false
-  @State var alertInfo: AlertInfo?
+  var selectedPlan: PlanKind = .lifetime
+  var showSuccess = false
 
-  struct AlertInfo: Identifiable {
-    let id = UUID()
-    let title: String
-    let message: String
-    let isRestore: Bool
+  let contentStack = NSStackView()
+  let footerContainer = NSView()
+  var successOverlayView: NSView?
+  private var cancellables: Set<AnyCancellable> = []
+
+  init(
+    storeManager: StoreManager,
+    localizer: AppLocalizer,
+    dismissPaywall: @escaping () -> Void
+  ) {
+    self.storeManager = storeManager
+    self.localizer = localizer
+    self.dismissPaywall = dismissPaywall
+    super.init(nibName: nil, bundle: nil)
   }
 
-  var body: some View {
-    VStack(spacing: 0) {
-      ScrollView {
-        contentStack
-          .padding(.horizontal, 22)
-          .padding(.top, 18)
-          .padding(.bottom, 18)
-      }
-      .scrollIndicators(.automatic)
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
 
-      purchaseFooter
-    }
-    .frame(
-      minWidth: minimumSheetWidth,
-      idealWidth: sheetWidth,
-      maxWidth: .infinity,
-      minHeight: minimumSheetHeight,
-      idealHeight: sheetHeight,
-      maxHeight: .infinity
+  override func loadView() {
+    let rootView = NSView(frame: CGRect(x: 0, y: 0, width: sheetWidth, height: sheetHeight))
+    rootView.wantsLayer = true
+    rootView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    view = rootView
+
+    contentStack.orientation = .vertical
+    contentStack.alignment = .leading
+    contentStack.spacing = 18
+    contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+    let scrollView = AppKitUI.makeScrollableDocumentView(
+      content: contentStack,
+      edgeInsets: NSEdgeInsets(top: 18, left: 22, bottom: 18, right: 22)
     )
-    .background(sheetBackground)
-    .task {
-      await storeManager.loadProducts()
-      await storeManager.refreshEntitlements()
-      selectedPlan = defaultPlan
+    rootView.addSubview(scrollView)
+
+    footerContainer.translatesAutoresizingMaskIntoConstraints = false
+    footerContainer.wantsLayer = true
+    footerContainer.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    rootView.addSubview(footerContainer)
+
+    NSLayoutConstraint.activate([
+      scrollView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+      scrollView.topAnchor.constraint(equalTo: rootView.topAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: footerContainer.topAnchor),
+
+      footerContainer.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+      footerContainer.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+      footerContainer.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
+    ])
+
+    rebuildUI()
+    observeState()
+  }
+
+  override func viewDidAppear() {
+    super.viewDidAppear()
+    Task { [weak self] in
+      guard let self else { return }
+      await self.storeManager.loadProducts()
+      await self.storeManager.refreshEntitlements()
+      self.selectedPlan = self.defaultPlan
+      self.rebuildUI()
     }
-    .onChange(of: storeManager.purchaseState) { _, newState in
-      handlePurchaseStateChange(newState)
-    }
-    .onChange(of: storeManager.restoreState) { _, newState in
-      handleRestoreStateChange(newState)
-    }
-    .overlay {
-      if showSuccess {
-        successOverlay
+  }
+
+  private func observeState() {
+    storeManager.$purchaseState
+      .dropFirst()
+      .receive(on: RunLoop.main)
+      .sink { [weak self] newState in
+        self?.handlePurchaseStateChange(newState)
+        self?.rebuildUI()
+      }
+      .store(in: &cancellables)
+
+    storeManager.$restoreState
+      .dropFirst()
+      .receive(on: RunLoop.main)
+      .sink { [weak self] newState in
+        self?.handleRestoreStateChange(newState)
+        self?.rebuildUI()
+      }
+      .store(in: &cancellables)
+
+    storeManager.$products
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        guard let self else { return }
+        if !self.availablePlans.contains(self.selectedPlan) {
+          self.selectedPlan = self.defaultPlan
+        }
+        self.rebuildUI()
+      }
+      .store(in: &cancellables)
+
+    storeManager.$entitlement
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        guard let self else { return }
+        if !self.availablePlans.contains(self.selectedPlan) {
+          self.selectedPlan = self.defaultPlan
+        }
+        self.rebuildUI()
+      }
+      .store(in: &cancellables)
+
+    localizer.$language
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        self?.rebuildUI()
+      }
+      .store(in: &cancellables)
+  }
+
+  func presentAlert(title: String, message: String, isRestore: Bool) {
+    let alert = NSAlert()
+    alert.messageText = title
+    alert.informativeText = message
+    alert.alertStyle = .informational
+    alert.addButton(withTitle: localized("OK"))
+
+    let resetState = { [weak self] in
+      guard let self else { return }
+      if isRestore {
+        self.storeManager.restoreState = .idle
+      } else {
+        self.storeManager.purchaseState = .idle
       }
     }
-    .alert(alertInfo?.title ?? "", isPresented: .init(
-      get: { alertInfo != nil },
-      set: { isPresented in
-        if !isPresented {
-          if alertInfo?.isRestore == true {
-            storeManager.restoreState = .idle
-          } else {
-            storeManager.purchaseState = .idle
-          }
-          alertInfo = nil
+
+    if let window = view.window {
+      alert.beginSheetModal(for: window) { _ in
+        MainActor.assumeIsolated {
+          resetState()
         }
       }
-    ), presenting: alertInfo) { info in
-      Button(LocalizedStringKey("OK")) {
-        if info.isRestore {
-          storeManager.restoreState = .idle
-        } else {
-          storeManager.purchaseState = .idle
-        }
-        alertInfo = nil
-      }
-    } message: { info in
-      Text(info.message)
+    } else {
+      alert.runModal()
+      resetState()
     }
   }
 }

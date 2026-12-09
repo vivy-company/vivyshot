@@ -1,167 +1,229 @@
 import AppKit
-import SwiftUI
 
 /// Floating control shown during long scrolling screenshot capture.
 @MainActor
-struct StitchRecordingFloatingBar: View {
-  let onStop: () -> Void
+final class StitchRecordingFloatingBarView: NSView {
+  private let glassContainer: FloatingGlassContainerView
 
-  var body: some View {
-    barContent
-      .floatingCapsuleGlassSurface(
-        tint: Color.red.opacity(0.08),
-        fallbackStroke: Color.primary.opacity(0.12)
-      )
-    .fixedSize()
+  init(onStop: @escaping () -> Void) {
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 4
+    row.translatesAutoresizingMaskIntoConstraints = false
+
+    let recIcon = AppKitUI.makeSymbolImageView("record.circle.fill", pointSize: 12, weight: .semibold, tintColor: .systemRed)
+    NSLayoutConstraint.activate([
+      recIcon.widthAnchor.constraint(equalToConstant: 18),
+      recIcon.heightAnchor.constraint(equalToConstant: 18),
+    ])
+
+    let label = AppKitUI.makeLabel("Scrolling", font: .systemFont(ofSize: 12, weight: .semibold), color: .labelColor)
+    let separator = ToolbarSeparatorView(color: NSColor.labelColor.withAlphaComponent(0.16), height: 20)
+    let stopButton = HoverTooltipIconButton(
+      symbol: "stop.circle.fill",
+      help: "Stop scrolling capture",
+      isSelected: false,
+      size: CGSize(width: 26, height: 24),
+      cornerRadius: 7,
+      action: onStop
+    )
+    stopButton.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      stopButton.widthAnchor.constraint(equalToConstant: 26),
+      stopButton.heightAnchor.constraint(equalToConstant: 24),
+    ])
+
+    row.addArrangedSubview(recIcon)
+    row.addArrangedSubview(label)
+    row.addArrangedSubview(separator)
+    row.addArrangedSubview(stopButton)
+
+    glassContainer = FloatingGlassContainerView(
+      contentView: row,
+      usesExternalSurface: false,
+      horizontalPadding: 8,
+      verticalPadding: 8,
+      isCapsule: true,
+      tintColor: NSColor.systemRed.withAlphaComponent(0.08),
+      isInteractive: true,
+      fallbackStrokeColor: NSColor.labelColor.withAlphaComponent(0.12)
+    )
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.masksToBounds = false
+    glassContainer.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(glassContainer)
   }
 
-  private var barContent: some View {
-    HStack(spacing: 4) {
-      Image(systemName: "record.circle.fill")
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(Color.red)
-        .frame(width: 18, height: 18)
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
 
-      Text("Scrolling")
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(.primary)
+  override var wantsDefaultClipping: Bool { false }
+  override var fittingSize: NSSize { glassContainer.fittingSize }
+  override var intrinsicContentSize: NSSize { glassContainer.fittingSize }
 
-      Rectangle()
-        .fill(Color.primary.opacity(0.16))
-        .frame(width: 1, height: 20)
-
-      HoverTooltipIconButton(
-        symbol: "stop.circle.fill",
-        help: "Stop scrolling capture",
-        isSelected: false,
-        isDisabled: false,
-        size: CGSize(width: 26, height: 24),
-        cornerRadius: 7,
-        selectedFillOpacity: 0.18,
-        selectedStrokeOpacity: 0.34,
-        action: onStop
-      )
-    }
+  override func layout() {
+    super.layout()
+    glassContainer.frame = bounds
   }
 }
 
 /// Floating recording status bar with timer, audio indicators, and stop action.
 @MainActor
-struct RecordingFloatingBar: View {
-  let elapsedSeconds: Int
-  let recordSystemAudio: Bool
-  let recordMicrophone: Bool
-  let onStop: () -> Void
+final class RecordingFloatingBarView: NSView {
+  private let glassContainer: FloatingGlassContainerView
+  private let timerLabel: NSTextField
+  private let timerChipWidthConstraint: NSLayoutConstraint
 
-  var body: some View {
-    barContent
-      .floatingCapsuleGlassSurface(
-        horizontalPadding: 10,
-        verticalPadding: 10,
-        tint: Color.red.opacity(0.08),
-        fallbackStroke: Color.primary.opacity(0.12)
-      )
-    .fixedSize()
-  }
+  init(
+    elapsedSeconds: Int,
+    recordSystemAudio: Bool,
+    recordMicrophone: Bool,
+    onStop: @escaping () -> Void
+  ) {
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 5
+    row.translatesAutoresizingMaskIntoConstraints = false
 
-  private var barContent: some View {
-    HStack(spacing: 5) {
-      recordingIndicator
+    // REC indicator
+    let recRow = NSStackView()
+    recRow.orientation = .horizontal
+    recRow.alignment = .centerY
+    recRow.spacing = 5
+    recRow.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
+    recRow.translatesAutoresizingMaskIntoConstraints = false
+    recRow.toolTip = "Recording"
 
-      timerChip
+    let recIcon = AppKitUI.makeSymbolImageView("record.circle.fill", pointSize: 14, weight: .semibold, tintColor: .systemRed)
+    let recFont: NSFont = {
+      let base = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+      return base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 11.5) } ?? base
+    }()
+    let recLabel = AppKitUI.makeLabel("REC", font: recFont, color: .systemRed)
+    recRow.addArrangedSubview(recIcon)
+    recRow.addArrangedSubview(recLabel)
+    recRow.heightAnchor.constraint(equalToConstant: 28).isActive = true
 
-      separator
-
-      toolbarPassiveIcon(symbol: "display", help: "Screen capture")
-      if recordSystemAudio {
-        toolbarPassiveIcon(symbol: "speaker.wave.2.fill", help: "System audio enabled")
-      }
-      if recordMicrophone {
-        toolbarPassiveIcon(symbol: "mic.fill", help: "Microphone enabled")
-      }
-
-      separator
-
-      stopButton
-    }
-  }
-
-  private var recordingIndicator: some View {
-    HStack(spacing: 5) {
-      Image(systemName: "record.circle.fill")
-        .font(.system(size: 14, weight: .semibold))
-
-      Text("REC")
-        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-    }
-    .foregroundStyle(Color.red)
-    .frame(height: 28)
-    .padding(.horizontal, 4)
-    .help("Recording")
-  }
-
-  private var timerChip: some View {
-    Text(formattedElapsedTime)
-      .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-      .foregroundStyle(.primary)
-      .frame(minWidth: elapsedSeconds >= 3600 ? 78 : 58, minHeight: 28)
-      .padding(.horizontal, 8)
-      .background(
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .fill(Color.primary.opacity(0.06))
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .stroke(Color.primary.opacity(0.12), lineWidth: 1)
-      )
-  }
-
-  private var separator: some View {
-    Rectangle()
-      .fill(Color.primary.opacity(0.16))
-      .frame(width: 1, height: 22)
-  }
-
-  private func toolbarPassiveIcon(
-    symbol: String,
-    help: String,
-    highlighted: Bool = false
-  ) -> some View {
-    HoverTooltipIconButton(
-      symbol: symbol,
-      help: help,
-      isSelected: true,
-      isDisabled: false,
-      symbolFontSize: 15,
-      size: CGSize(width: 30, height: 28),
+    // Timer chip
+    let timerChip = AppKitCardView(
       cornerRadius: 7,
-      selectedFillOpacity: 0.18,
-      selectedStrokeOpacity: 0.34,
-      tintOverride: highlighted ? Color.red : nil,
-      showsInlineTooltip: false,
-      action: {}
+      borderWidth: 1,
+      fillColor: { NSColor.labelColor.withAlphaComponent(0.06) },
+      borderColor: { NSColor.labelColor.withAlphaComponent(0.12) }
     )
-  }
+    timerChip.translatesAutoresizingMaskIntoConstraints = false
+    let timeText = Self.formatElapsedTime(elapsedSeconds)
+    let label = AppKitUI.makeLabel(
+      timeText,
+      font: .monospacedSystemFont(ofSize: 12.5, weight: .semibold),
+      color: .labelColor,
+      alignment: .center
+    )
+    timerLabel = label
+    timerChip.addSubview(label)
+    timerChipWidthConstraint = timerChip.widthAnchor.constraint(greaterThanOrEqualToConstant: elapsedSeconds >= 3600 ? 78 : 58)
+    NSLayoutConstraint.activate([
+      timerChipWidthConstraint,
+      timerChip.heightAnchor.constraint(equalToConstant: 28),
+      label.leadingAnchor.constraint(equalTo: timerChip.leadingAnchor, constant: 8),
+      label.trailingAnchor.constraint(equalTo: timerChip.trailingAnchor, constant: -8),
+      label.centerYAnchor.constraint(equalTo: timerChip.centerYAnchor),
+    ])
 
-  private var stopButton: some View {
-    HoverTooltipIconButton(
+    row.addArrangedSubview(recRow)
+    row.addArrangedSubview(timerChip)
+    row.addArrangedSubview(ToolbarSeparatorView(color: NSColor.labelColor.withAlphaComponent(0.16), height: 22))
+    row.addArrangedSubview(Self.makePassiveIcon(symbol: "display", help: "Screen capture"))
+    if recordSystemAudio {
+      row.addArrangedSubview(Self.makePassiveIcon(symbol: "speaker.wave.2.fill", help: "System audio enabled"))
+    }
+    if recordMicrophone {
+      row.addArrangedSubview(Self.makePassiveIcon(symbol: "mic.fill", help: "Microphone enabled"))
+    }
+    row.addArrangedSubview(ToolbarSeparatorView(color: NSColor.labelColor.withAlphaComponent(0.16), height: 22))
+
+    let stopButton = HoverTooltipIconButton(
       symbol: "stop.fill",
       help: "Stop recording",
       isSelected: true,
-      isDisabled: false,
       symbolFontSize: 14,
       size: CGSize(width: 30, height: 28),
       cornerRadius: 7,
-      selectedFillOpacity: 0.22,
-      selectedStrokeOpacity: 0.36,
-      tintOverride: Color.red,
+      tintOverride: .systemRed,
       showsInlineTooltip: false,
       action: onStop
     )
-    .padding(.leading, 2)
+    stopButton.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      stopButton.widthAnchor.constraint(equalToConstant: 30),
+      stopButton.heightAnchor.constraint(equalToConstant: 28),
+    ])
+    row.addArrangedSubview(stopButton)
+
+    glassContainer = FloatingGlassContainerView(
+      contentView: row,
+      usesExternalSurface: false,
+      horizontalPadding: 10,
+      verticalPadding: 10,
+      isCapsule: true,
+      tintColor: NSColor.systemRed.withAlphaComponent(0.08),
+      isInteractive: true,
+      fallbackStrokeColor: NSColor.labelColor.withAlphaComponent(0.12)
+    )
+
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.masksToBounds = false
+    glassContainer.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(glassContainer)
   }
 
-  private var formattedElapsedTime: String {
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override var wantsDefaultClipping: Bool { false }
+  override var fittingSize: NSSize { glassContainer.fittingSize }
+  override var intrinsicContentSize: NSSize { glassContainer.fittingSize }
+
+  override func layout() {
+    super.layout()
+    glassContainer.frame = bounds
+  }
+
+  func updateElapsedSeconds(_ seconds: Int) {
+    timerLabel.stringValue = Self.formatElapsedTime(seconds)
+    timerChipWidthConstraint.constant = seconds >= 3600 ? 78 : 58
+    invalidateIntrinsicContentSize()
+    needsLayout = true
+  }
+
+  private static func makePassiveIcon(symbol: String, help: String) -> NSView {
+    let icon = HoverTooltipIconButton(
+      symbol: symbol,
+      help: help,
+      isSelected: true,
+      symbolFontSize: 15,
+      size: CGSize(width: 30, height: 28),
+      cornerRadius: 7,
+      showsInlineTooltip: false,
+      action: {}
+    )
+    icon.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      icon.widthAnchor.constraint(equalToConstant: 30),
+      icon.heightAnchor.constraint(equalToConstant: 28),
+    ])
+    return icon
+  }
+
+  private static func formatElapsedTime(_ elapsedSeconds: Int) -> String {
     let totalSeconds = max(0, elapsedSeconds)
     let hours = totalSeconds / 3600
     let minutes = (totalSeconds / 60) % 60

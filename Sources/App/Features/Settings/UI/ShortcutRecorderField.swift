@@ -1,71 +1,17 @@
 import AppKit
 import Carbon
-import SwiftUI
 
-struct ShortcutRecorderFieldRepresentable: NSViewRepresentable {
-  let displayText: String
-  @Binding var isRecording: Bool
-  let onCapture: (UInt32, NSEvent.ModifierFlags) -> Void
-
-  @MainActor
-  final class Coordinator {
-    var parent: ShortcutRecorderFieldRepresentable
-
-    init(parent: ShortcutRecorderFieldRepresentable) {
-      self.parent = parent
-    }
-
-    func handleCapture(keyCode: UInt32, flags: NSEvent.ModifierFlags) {
-      parent.onCapture(keyCode, flags)
-      parent.isRecording = false
-    }
-
-    func handleRecordingChange(_ active: Bool) {
-      if parent.isRecording != active {
-        parent.isRecording = active
-      }
-    }
-  }
-
-  func makeCoordinator() -> Coordinator {
-    Coordinator(parent: self)
-  }
-
-  func makeNSView(context: Context) -> ShortcutRecorderTextField {
-    let field = ShortcutRecorderTextField(frame: .zero)
-    field.displayString = displayText
-    field.stringValue = displayText
-    field.onCapture = { keyCode, flags in
-      context.coordinator.handleCapture(keyCode: keyCode, flags: flags)
-    }
-    field.onRecordingChange = { isActive in
-      context.coordinator.handleRecordingChange(isActive)
-    }
-    return field
-  }
-
-  func updateNSView(_ nsView: ShortcutRecorderTextField, context: Context) {
-    context.coordinator.parent = self
-
-    nsView.displayString = displayText
-    if !nsView.isRecording, nsView.stringValue != displayText {
-      nsView.stringValue = displayText
-    }
-
-    if nsView.isRecording != isRecording {
-      nsView.isRecording = isRecording
-    }
-
-    if isRecording, nsView.window?.firstResponder !== nsView {
-      nsView.window?.makeFirstResponder(nsView)
-    }
-  }
-}
-
+@MainActor
 final class ShortcutRecorderTextField: NSTextField {
   var onCapture: ((UInt32, NSEvent.ModifierFlags) -> Void)?
   var onRecordingChange: ((Bool) -> Void)?
-  var displayString: String = ""
+  var displayString: String = "" {
+    didSet {
+      if !isRecording {
+        stringValue = displayString
+      }
+    }
+  }
 
   var isRecording: Bool = false {
     didSet {
@@ -95,12 +41,21 @@ final class ShortcutRecorderTextField: NSTextField {
     alignment = .center
     lineBreakMode = .byTruncatingTail
     font = .systemFont(ofSize: 12, weight: .semibold)
+    translatesAutoresizingMaskIntoConstraints = false
     updateAppearance()
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     nil
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    if !isRecording {
+      isRecording = true
+    } else {
+      window?.makeFirstResponder(self)
+    }
   }
 
   override func keyDown(with event: NSEvent) {

@@ -1,24 +1,15 @@
 import AppKit
-import SwiftUI
 
-/// Glass/material host that lets selection toolbar tooltips overflow without clipping.
+/// Pure AppKit glass/material host that lets selection toolbar tooltips overflow without clipping.
 @MainActor
-final class RegionSelectionGlassHostingView<Content: View>: NSView {
-  private let hostingView: NSHostingView<Content>
+final class RegionSelectionGlassContainerView<Content: NSView>: NSView {
+  private(set) var contentView: Content
   private let shellView: NSView
+  private let cornerRadius: CGFloat
 
-  var rootView: Content {
-    get { hostingView.rootView }
-    set {
-      hostingView.rootView = newValue
-      hostingView.invalidateIntrinsicContentSize()
-      invalidateIntrinsicContentSize()
-      needsLayout = true
-    }
-  }
-
-  init(rootView: Content, cornerRadius: CGFloat = 26) {
-    hostingView = NSHostingView(rootView: rootView)
+  init(contentView: Content, cornerRadius: CGFloat = 26) {
+    self.contentView = contentView
+    self.cornerRadius = cornerRadius
 
     if #available(macOS 26.0, *) {
       let glassView = NSGlassEffectView()
@@ -30,17 +21,30 @@ final class RegionSelectionGlassHostingView<Content: View>: NSView {
       visualEffectView.blendingMode = .behindWindow
       visualEffectView.material = .hudWindow
       visualEffectView.state = .active
+      visualEffectView.wantsLayer = true
+      visualEffectView.layer?.cornerRadius = cornerRadius
+      visualEffectView.layer?.cornerCurve = .continuous
+      visualEffectView.layer?.masksToBounds = true
       shellView = visualEffectView
     }
 
     super.init(frame: .zero)
     configureTransparentHost()
-    // The glass shell provides the material; the SwiftUI content sits on top as a sibling rather
+    // The glass shell provides the material; the AppKit content sits on top as a sibling rather
     // than the glass's clipped contentView, so hover tooltips can overflow the toolbar bounds
-    // instead of being clipped to the glass shape. Forced-dark appearance (set on the overlay
-    // window) keeps both the shell and the content legible.
+    // instead of being clipped to the glass shape.
     addSubview(shellView)
-    addSubview(hostingView)
+    addSubview(contentView)
+  }
+
+  func replaceContentView(_ newContentView: Content) {
+    contentView.removeFromSuperview()
+    contentView = newContentView
+    configureContentView()
+    addSubview(contentView)
+    contentView.frame = bounds
+    invalidateIntrinsicContentSize()
+    needsLayout = true
   }
 
   // Allow hover tooltips to draw outside the toolbar/glass bounds.
@@ -58,11 +62,12 @@ final class RegionSelectionGlassHostingView<Content: View>: NSView {
   }
 
   override var fittingSize: NSSize {
-    hostingView.fittingSize
+    contentView.layoutSubtreeIfNeeded()
+    return contentView.fittingSize
   }
 
   override var intrinsicContentSize: NSSize {
-    hostingView.intrinsicContentSize
+    fittingSize
   }
 
   override func viewDidMoveToWindow() {
@@ -73,7 +78,12 @@ final class RegionSelectionGlassHostingView<Content: View>: NSView {
   override func layout() {
     super.layout()
     shellView.frame = bounds
-    hostingView.frame = bounds
+    if #available(macOS 26.0, *), let glassView = shellView as? NSGlassEffectView {
+      glassView.cornerRadius = cornerRadius
+    } else {
+      shellView.layer?.cornerRadius = cornerRadius
+    }
+    contentView.frame = bounds
   }
 
   private func configureTransparentHost() {
@@ -82,10 +92,14 @@ final class RegionSelectionGlassHostingView<Content: View>: NSView {
     layer?.backgroundColor = NSColor.clear.cgColor
     layer?.isOpaque = false
     layer?.masksToBounds = false
-    hostingView.wantsLayer = true
-    hostingView.layer?.backgroundColor = NSColor.clear.cgColor
-    hostingView.layer?.isOpaque = false
-    hostingView.layer?.masksToBounds = false
+    configureContentView()
+  }
+
+  private func configureContentView() {
+    contentView.translatesAutoresizingMaskIntoConstraints = true
+    contentView.wantsLayer = true
+    contentView.layer?.backgroundColor = NSColor.clear.cgColor
+    contentView.layer?.isOpaque = false
+    contentView.layer?.masksToBounds = false
   }
 }
-

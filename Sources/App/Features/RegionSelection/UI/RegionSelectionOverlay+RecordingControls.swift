@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 @MainActor
 extension RegionSelectionView {
@@ -25,10 +24,9 @@ extension RegionSelectionView {
     needsDisplay = true
   }
 
-  func makeRecordingControlBar(glassNamespace: Namespace.ID? = nil) -> RecordingControlBar {
-    return RecordingControlBar(
+  func makeRecordingControlBar() -> RecordingControlBarView {
+    RecordingControlBarView(
       state: recordingControlBarState,
-      glassNamespace: glassNamespace,
       usesExternalGlassSurface: true,
       onAction: { [weak self] action in
         self?.handleRecordingControlBarAction(action)
@@ -45,7 +43,7 @@ extension RegionSelectionView {
       microphoneSources: microphoneSourceOptions,
       webcamSources: webcamSourceOptions,
       toolOrder: availableRecordingTools.filter { $0 != .countdown },
-      accentColor: Color(settings.toolbarAccentColor)
+      accentColor: settings.toolbarAccentColor
     )
   }
 

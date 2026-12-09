@@ -1,188 +1,180 @@
 import AppKit
-import SwiftUI
+import Combine
 
+/// Base view controller for scrollable grouped-section AppKit settings tabs.
 @MainActor
-extension SettingsView {
-  private func appSettingsBinding<Value>(
-    get: @escaping (AppSettings) -> Value,
-    set: @escaping (AppSettings, Value) -> Void
-  ) -> Binding<Value> {
-    Binding(
-      get: { get(settings) },
-      set: { set(settings, $0) }
+class SettingsFormTabViewController: NSViewController {
+  let settings: AppSettings
+  let localizer: AppLocalizer
+  let contentStack = NSStackView()
+  var cancellables: Set<AnyCancellable> = []
+  private var suppressRebuildDepth = 0
+
+  init(settings: AppSettings, localizer: AppLocalizer) {
+    self.settings = settings
+    self.localizer = localizer
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override func loadView() {
+    let rootView = NSView()
+    view = rootView
+
+    contentStack.orientation = .vertical
+    contentStack.alignment = .leading
+    contentStack.spacing = 18
+    contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+    let scrollView = AppKitUI.makeScrollableDocumentView(
+      content: contentStack,
+      maxContentWidth: 560,
+      edgeInsets: NSEdgeInsets(top: 16, left: 16, bottom: 20, right: 16)
     )
+    rootView.addSubview(scrollView)
+    NSLayoutConstraint.activate([
+      scrollView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+      scrollView.topAnchor.constraint(equalTo: rootView.topAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
+    ])
+
+    rebuildSections()
+    observeCommonChanges()
   }
 
-  var textFontSizeBinding: Binding<Double> {
-    appSettingsBinding(get: \.textFontSize, set: { $0.setTextFontSize($1) })
+  func observeCommonChanges() {
+    settings.objectWillChange
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        guard let self, self.suppressRebuildDepth == 0 else { return }
+        self.rebuildSections()
+      }
+      .store(in: &cancellables)
+
+    localizer.$language
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        self?.rebuildSections()
+      }
+      .store(in: &cancellables)
   }
 
-  var textFontNameBinding: Binding<String> {
-    appSettingsBinding(get: \.textFontName, set: { $0.setTextFontName($1) })
+  func performInPlaceMutation(_ mutation: () -> Void) {
+    suppressRebuildDepth += 1
+    mutation()
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.suppressRebuildDepth = max(0, self.suppressRebuildDepth - 1)
+    }
   }
 
-  var drawingStrokeWidthBinding: Binding<Double> {
-    appSettingsBinding(get: \.drawingStrokeWidth, set: { $0.setDrawingStrokeWidth($1) })
+  func rebuildSections() {
+    for subview in contentStack.arrangedSubviews {
+      contentStack.removeArrangedSubview(subview)
+      subview.removeFromSuperview()
+    }
+    for section in buildSections() {
+      contentStack.addArrangedSubview(section)
+      section.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+    }
   }
 
-  var captureTransitionStyleBinding: Binding<CaptureTransitionStyle> {
-    appSettingsBinding(get: \.captureTransitionStyle, set: { $0.setCaptureTransitionStyle($1) })
+  func buildSections() -> [NSView] {
+    []
   }
 
-  var captureTransitionSpeedBinding: Binding<Double> {
-    appSettingsBinding(get: \.captureTransitionSpeed, set: { $0.setCaptureTransitionSpeed($1) })
+  func localized(_ value: String.LocalizationValue) -> String {
+    localizer.string(value)
   }
 
-  var captureTransitionIntensityBinding: Binding<Double> {
-    appSettingsBinding(get: \.captureTransitionIntensity, set: { $0.setCaptureTransitionIntensity($1) })
+  func localized(_ value: String) -> String {
+    localizer.string(value)
   }
 
-  var captureShowHelperBinding: Binding<Bool> {
-    appSettingsBinding(get: \.captureShowHelper, set: { $0.setCaptureShowHelper($1) })
+  func makePickerRow<Option: Equatable>(
+    label: String,
+    labelWidth: CGFloat? = nil,
+    popupWidth: CGFloat = 190,
+    options: [Option],
+    selected: Option,
+    titleForOption: (Option) -> String,
+    isEnabled: Bool = true,
+    onSelect: @escaping (Option) -> Void
+  ) -> NSView {
+    let selectedIndex = options.firstIndex(of: selected) ?? 0
+    let popup = ClosurePopUpButton(titles: options.map(titleForOption), selectedIndex: selectedIndex) { index in
+      guard options.indices.contains(index) else { return }
+      onSelect(options[index])
+    }
+    popup.isEnabled = isEnabled
+    popup.widthAnchor.constraint(equalToConstant: popupWidth).isActive = true
+    let row = AppKitUI.makeLabeledRow(title: label, control: popup, titleWidth: labelWidth)
+    if !isEnabled {
+      row.alphaValue = 0.55
+    }
+    return row
   }
 
-  var captureSmartWindowSelectionBinding: Binding<Bool> {
-    appSettingsBinding(get: \.captureSmartWindowSelectionEnabled, set: { $0.setCaptureSmartWindowSelectionEnabled($1) })
-  }
+  func makeSliderRow(
+    label: String,
+    labelWidth: CGFloat = 90,
+    value: Double,
+    range: ClosedRange<Double>,
+    step: Double,
+    formatValue: @escaping (Double) -> String,
+    valueWidth: CGFloat = 56,
+    isEnabled: Bool = true,
+    onChange: @escaping (Double) -> Void
+  ) -> NSView {
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 10
+    row.translatesAutoresizingMaskIntoConstraints = false
 
-  var screenshotWindowCaptureStyleBinding: Binding<ScreenshotWindowCaptureStyle> {
-    appSettingsBinding(get: \.screenshotWindowCaptureStyle, set: { $0.setScreenshotWindowCaptureStyle($1) })
-  }
+    let titleLabel = AppKitUI.makeLabel(label, font: .systemFont(ofSize: 13), color: .labelColor)
+    titleLabel.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
 
-  var launchAtLoginBinding: Binding<Bool> {
-    Binding(
-      get: { launchAtLoginController.isEnabled },
-      set: { launchAtLoginController.setEnabled($0) }
+    let readout = AppKitUI.makeLabel(
+      formatValue(value),
+      font: .monospacedSystemFont(ofSize: 12, weight: .semibold),
+      color: .labelColor,
+      alignment: .right
     )
+    readout.widthAnchor.constraint(equalToConstant: valueWidth).isActive = true
+
+    let slider = ClosureSlider(value: value, range: range, step: step) { [weak self, weak readout] newValue in
+      readout?.stringValue = formatValue(newValue)
+      self?.performInPlaceMutation {
+        onChange(newValue)
+      }
+    }
+    slider.isEnabled = isEnabled
+
+    row.addArrangedSubview(titleLabel)
+    row.addArrangedSubview(slider)
+    row.addArrangedSubview(readout)
+    if !isEnabled {
+      row.alphaValue = 0.55
+    }
+    return row
   }
 
-  var appLanguageBinding: Binding<AppLanguage> {
-    appSettingsBinding(get: \.appLanguage, set: { $0.setAppLanguage($1) })
+  func makeTrailingButtonRow(_ buttons: [NSButton]) -> NSView {
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 8
+    row.translatesAutoresizingMaskIntoConstraints = false
+    row.addArrangedSubview(AppKitUI.makeSpacer())
+    for button in buttons {
+      row.addArrangedSubview(button)
+    }
+    return row
   }
-
-  var alwaysSaveToDefaultDirectoryBinding: Binding<Bool> {
-    appSettingsBinding(get: \.alwaysSaveToDefaultDirectory, set: { $0.setAlwaysSaveToDefaultDirectory($1) })
-  }
-
-  var saveCopiedScreenshotsToDefaultDirectoryBinding: Binding<Bool> {
-    appSettingsBinding(
-      get: \.saveCopiedScreenshotsToDefaultDirectory,
-      set: { $0.setSaveCopiedScreenshotsToDefaultDirectory($1) }
-    )
-  }
-
-  var videoSaveSkipsDialogBinding: Binding<Bool> {
-    appSettingsBinding(get: \.videoSaveSkipsDialog, set: { $0.setVideoSaveSkipsDialog($1) })
-  }
-
-  var saveCopiedVideosToDefaultDirectoryBinding: Binding<Bool> {
-    appSettingsBinding(
-      get: \.saveCopiedVideosToDefaultDirectory,
-      set: { $0.setSaveCopiedVideosToDefaultDirectory($1) }
-    )
-  }
-
-  var toolbarAccentColorBinding: Binding<Color> {
-    Binding(
-      get: { Color(settings.toolbarAccentColor) },
-      set: { settings.setToolbarAccentColor(NSColor($0)) }
-    )
-  }
-
-  var screenshotMainActionBinding: Binding<ScreenshotMainAction> {
-    appSettingsBinding(get: \.screenshotMainAction, set: { $0.setScreenshotMainAction($1) })
-  }
-
-  var defaultCaptureTypeBinding: Binding<CaptureContentType> {
-    appSettingsBinding(get: \.defaultCaptureType, set: { $0.setDefaultCaptureType($1) })
-  }
-
-  var recordingEncoderBinding: Binding<RecordingEncoder> {
-    appSettingsBinding(get: \.recordingEncoder, set: { $0.setRecordingEncoder($1) })
-  }
-
-  var recordingFrameRateBinding: Binding<RecordingFrameRate> {
-    appSettingsBinding(get: \.recordingFrameRate, set: { $0.setRecordingFrameRate($1) })
-  }
-
-  var recordingCountdownBinding: Binding<RecordingCountdown> {
-    appSettingsBinding(get: \.recordingCountdown, set: { $0.setRecordingCountdown($1) })
-  }
-
-  var recordingColorProfileBinding: Binding<RecordingColorProfile> {
-    appSettingsBinding(get: \.recordingColorProfile, set: { $0.setRecordingColorProfile($1) })
-  }
-
-  var recordingCaptureResolutionBinding: Binding<RecordingCaptureResolution> {
-    appSettingsBinding(get: \.recordingCaptureResolution, set: { $0.setRecordingCaptureResolution($1) })
-  }
-
-  var recordingWindowCaptureStyleBinding: Binding<RecordingWindowCaptureStyle> {
-    appSettingsBinding(get: \.recordingWindowCaptureStyle, set: { $0.setRecordingWindowCaptureStyle($1) })
-  }
-
-  var recordingCaptureBufferingBinding: Binding<RecordingCaptureBuffering> {
-    appSettingsBinding(get: \.recordingCaptureBuffering, set: { $0.setRecordingCaptureBuffering($1) })
-  }
-
-  var recordingShowsPointerBinding: Binding<Bool> {
-    appSettingsBinding(get: \.recordingShowsPointer, set: { $0.setRecordingShowsPointer($1) })
-  }
-
-  var recordingShowsSystemClickRingsBinding: Binding<Bool> {
-    appSettingsBinding(get: \.recordingShowsSystemClickRings, set: { $0.setRecordingShowsSystemClickRings($1) })
-  }
-
-  var recordingIncludesAppAudioBinding: Binding<Bool> {
-    appSettingsBinding(get: \.recordingIncludesAppAudio, set: { $0.setRecordingIncludesAppAudio($1) })
-  }
-
-  var recordSystemAudioBinding: Binding<Bool> {
-    appSettingsBinding(get: \.recordSystemAudio, set: { $0.setVideoRecordSystemAudio($1) })
-  }
-
-  var recordMicrophoneBinding: Binding<Bool> {
-    appSettingsBinding(get: \.recordMicrophone, set: { $0.setVideoRecordMicrophone($1) })
-  }
-
-  var showWebcamBinding: Binding<Bool> {
-    appSettingsBinding(get: \.showWebcam, set: { $0.setVideoShowWebcam($1) })
-  }
-
-  var webcamOverlaySizeSliderBinding: Binding<Double> {
-    appSettingsBinding(get: \.webcamOverlayNormalizedWidth, set: { $0.setWebcamOverlayWidth($1) })
-  }
-
-  var webcamOverlayShapeBinding: Binding<WebcamShape> {
-    appSettingsBinding(get: \.webcamOverlayShape, set: { $0.setWebcamOverlayShape($1) })
-  }
-
-  var webcamOverlayAspectRatioBinding: Binding<WebcamAspectRatio> {
-    appSettingsBinding(get: \.webcamOverlayAspectRatio, set: { $0.setWebcamOverlayAspectRatio($1) })
-  }
-
-  var mouseClickHighlightStyleBinding: Binding<MouseClickHighlightStyle> {
-    appSettingsBinding(get: \.mouseClickHighlightStyle, set: { $0.setMouseClickHighlightStyle($1) })
-  }
-
-  var highlightMouseClicksBinding: Binding<Bool> {
-    appSettingsBinding(get: \.highlightMouseClicks, set: { $0.setVideoHighlightMouseClicks($1) })
-  }
-
-  var highlightKeystrokesBinding: Binding<Bool> {
-    appSettingsBinding(get: \.highlightKeystrokes, set: { $0.setVideoHighlightKeystrokes($1) })
-  }
-
-  var keystrokeOverlayStyleBinding: Binding<KeystrokeStyle> {
-    appSettingsBinding(get: \.keystrokeOverlayStyle, set: { $0.setKeystrokeOverlayStyle($1) })
-  }
-
-  var keystrokeOverlaySizeSliderBinding: Binding<Double> {
-    appSettingsBinding(get: \.keystrokeOverlayNormalizedWidth, set: { $0.setKeystrokeOverlayScale($1) })
-  }
-
-  var hideNotificationsBestEffortBinding: Binding<Bool> {
-    appSettingsBinding(get: \.hideNotificationsBestEffort, set: { $0.setVideoHideNotificationsBestEffort($1) })
-  }
-
 }

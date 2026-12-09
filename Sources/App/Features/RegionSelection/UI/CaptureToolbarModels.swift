@@ -1,12 +1,12 @@
+import AppKit
 import CoreGraphics
 import Foundation
-import SwiftUI
 
 enum CaptureAnnotationToolbarAction {
   case selectCaptureMode(CaptureMode)
   case closeCapture
   case selectTool(AnnotationTool)
-  case changeColor(Color)
+  case changeColor(NSColor)
   case undo
   case redo
   case copy
@@ -44,7 +44,7 @@ struct CaptureVideoToolbarState {
   let webcamSources: [RecordingSourceOption]
   let toolOrder: [RecordingTool]
   let lockedTools: Set<RecordingTool>
-  let accentColor: Color
+  let accentColor: NSColor
   let isRecordingActive: Bool
   let isRecordingPending: Bool
   let countdown: RecordingCountdown
@@ -71,5 +71,5 @@ struct RecordingControlBarState {
   let microphoneSources: [RecordingSourceOption]
   let webcamSources: [RecordingSourceOption]
   let toolOrder: [RecordingTool]
-  let accentColor: Color
+  let accentColor: NSColor
 }

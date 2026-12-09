@@ -1,41 +1,79 @@
 import AppKit
-import SwiftUI
+import QuartzCore
 
 /// Non-interactive capture hint shown near the selection overlay.
 @MainActor
-struct CaptureHintGlassCard: View {
-  let selectedType: CaptureContentType
-  var usesExternalGlassSurface = false
+final class CaptureHintGlassCardView: NSView {
+  private let container: FloatingGlassContainerView
+  private let primaryLabel: NSTextField
+  private let secondaryLabel: NSTextField
 
-  var body: some View {
-    panelContent
-      .floatingRoundedGlassSurface(
-        usesExternalSurface: usesExternalGlassSurface,
-        horizontalPadding: 12,
-        verticalPadding: 9,
-        cornerRadius: 12,
-        tint: Color.white.opacity(0.08),
-        isInteractive: false,
-        fallbackStroke: Color.primary.opacity(0.12)
-      )
-    .fixedSize()
-    .allowsHitTesting(false)
-    .shadow(color: Color.black.opacity(0.26), radius: 12, x: 0, y: 5)
+  init(selectedType: CaptureContentType, usesExternalGlassSurface: Bool = false) {
+    primaryLabel = AppKitUI.makeLabel(
+      Self.primaryHintText(for: selectedType),
+      font: .systemFont(ofSize: 12.5, weight: .semibold),
+      color: .labelColor
+    )
+    secondaryLabel = AppKitUI.makeLabel(
+      "Esc cancel  •  1 screenshot  •  2 video  •  ⇧Tab switch",
+      font: .systemFont(ofSize: 11, weight: .medium),
+      color: .secondaryLabelColor
+    )
+
+    let stack = NSStackView(views: [primaryLabel, secondaryLabel])
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 4
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    container = FloatingGlassContainerView(
+      contentView: stack,
+      usesExternalSurface: usesExternalGlassSurface,
+      horizontalPadding: 12,
+      verticalPadding: 9,
+      isCapsule: false,
+      cornerRadius: 12,
+      tintColor: NSColor.white.withAlphaComponent(0.08),
+      isInteractive: false,
+      fallbackStrokeColor: NSColor.labelColor.withAlphaComponent(0.12)
+    )
+
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.masksToBounds = false
+    layer?.shadowColor = NSColor.black.cgColor
+    layer?.shadowOpacity = 0.26
+    layer?.shadowRadius = 12
+    layer?.shadowOffset = CGSize(width: 0, height: -5)
+
+    container.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(container)
   }
 
-  private var panelContent: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(primaryHintText)
-        .font(.system(size: 12.5, weight: .semibold))
-        .foregroundStyle(.primary)
-
-      Text("Esc cancel  •  1 screenshot  •  2 video  •  ⇧Tab switch")
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(.secondary)
-    }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
   }
 
-  private var primaryHintText: String {
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    nil
+  }
+
+  override var fittingSize: NSSize { container.fittingSize }
+  override var intrinsicContentSize: NSSize { container.fittingSize }
+
+  override func layout() {
+    super.layout()
+    container.frame = bounds
+  }
+
+  func update(selectedType: CaptureContentType) {
+    primaryLabel.stringValue = Self.primaryHintText(for: selectedType)
+    invalidateIntrinsicContentSize()
+    needsLayout = true
+  }
+
+  private static func primaryHintText(for selectedType: CaptureContentType) -> String {
     if selectedType == .screenshot {
       return String(localized: "Click a window or drag an area", bundle: AppLocalizer.shared.bundle)
     }
@@ -43,92 +81,194 @@ struct CaptureHintGlassCard: View {
   }
 }
 
-
 @MainActor
-struct CaptureTypeSidebar: View {
-  let selectedType: CaptureContentType
-  var usesExternalGlassSurface = false
-  let onSelectType: (CaptureContentType) -> Void
+final class CaptureTypeSidebarView: NSView {
+  private var selectedType: CaptureContentType
+  private let onSelectType: (CaptureContentType) -> Void
+  private let container: FloatingGlassContainerView
+  private let panelView = NSView()
+  private let selectionRail = NSView()
+  private var typeButtons: [CaptureContentType: CaptureTypeSidebarButton] = [:]
 
-  var body: some View {
-    panelContent
-      .floatingCapsuleGlassSurface(
-        usesExternalSurface: usesExternalGlassSurface,
-        horizontalPadding: 6,
-        verticalPadding: 6,
-        fallbackStroke: Color.white.opacity(0.1)
-      )
-    .fixedSize()
-    .shadow(color: Color.black.opacity(0.24), radius: 12, x: 0, y: 6)
-  }
+  init(
+    selectedType: CaptureContentType,
+    usesExternalGlassSurface: Bool = false,
+    onSelectType: @escaping (CaptureContentType) -> Void
+  ) {
+    self.selectedType = selectedType
+    self.onSelectType = onSelectType
 
-  private var panelContent: some View {
-    ZStack(alignment: .top) {
-      selectionRail
-
-      VStack(spacing: 4) {
-        ForEach(CaptureContentType.allCases) { type in
-          captureButton(type)
-        }
-      }
-    }
-    .frame(width: 44, height: captureRailHeight)
-  }
-
-  private var captureRailHeight: CGFloat {
     let count = CGFloat(CaptureContentType.allCases.count)
-    return max(44, count * 44 + max(0, count - 1) * 4)
-  }
+    let railHeight = max(44, count * 44 + max(0, count - 1) * 4)
+    panelView.frame = CGRect(x: 0, y: 0, width: 44, height: railHeight)
+    panelView.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      panelView.widthAnchor.constraint(equalToConstant: 44),
+      panelView.heightAnchor.constraint(equalToConstant: railHeight),
+    ])
 
-  private var selectedTypeIndex: Int {
-    CaptureContentType.allCases.firstIndex(of: selectedType) ?? 0
-  }
+    container = FloatingGlassContainerView(
+      contentView: panelView,
+      usesExternalSurface: usesExternalGlassSurface,
+      horizontalPadding: 6,
+      verticalPadding: 6,
+      isCapsule: true,
+      fallbackStrokeColor: NSColor.white.withAlphaComponent(0.1)
+    )
 
-  private var selectionRail: some View {
-    RoundedRectangle(cornerRadius: 17, style: .continuous)
-      .fill(Color.accentColor.opacity(0.07))
-      .overlay(
-        RoundedRectangle(cornerRadius: 17, style: .continuous)
-          .stroke(Color.accentColor.opacity(0.24), lineWidth: 1)
-      )
-      .frame(width: 36, height: 36)
-      .offset(y: CGFloat(selectedTypeIndex) * 48 + 4)
-      .animation(.smooth(duration: 0.20), value: selectedType)
-      .allowsHitTesting(false)
-  }
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.masksToBounds = false
+    layer?.shadowColor = NSColor.black.cgColor
+    layer?.shadowOpacity = 0.24
+    layer?.shadowRadius = 12
+    layer?.shadowOffset = CGSize(width: 0, height: -6)
 
-  private func captureButton(_ type: CaptureContentType) -> some View {
-    let isSelected = type == selectedType
+    selectionRail.wantsLayer = true
+    selectionRail.layer?.cornerRadius = 17
+    selectionRail.layer?.cornerCurve = .continuous
+    selectionRail.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.07).cgColor
+    selectionRail.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
+    selectionRail.layer?.borderWidth = 1
+    selectionRail.translatesAutoresizingMaskIntoConstraints = true
+    panelView.addSubview(selectionRail)
 
-    return Button {
-      onSelectType(type)
-    }
-    label: {
-      ZStack(alignment: .bottomTrailing) {
-        Image(systemName: type.symbolName)
-          .font(.system(size: 17, weight: .semibold))
-          .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.82))
-
-        if isSelected {
-          Circle()
-            .fill(Color.accentColor)
-            .frame(width: 5, height: 5)
-            .offset(x: -7, y: -7)
-        }
+    for (index, type) in CaptureContentType.allCases.enumerated() {
+      let button = CaptureTypeSidebarButton(
+        type: type,
+        isSelected: type == selectedType,
+        help: Self.captureTypeHelp(type)
+      ) { [weak self] in
+        self?.onSelectType(type)
       }
-      .frame(width: 44, height: 44)
-      .contentShape(Rectangle())
+      button.translatesAutoresizingMaskIntoConstraints = true
+      let y = Self.buttonY(forIndex: index, totalCount: CaptureContentType.allCases.count)
+      button.frame = CGRect(x: 0, y: y, width: 44, height: 44)
+      panelView.addSubview(button)
+      typeButtons[type] = button
     }
-    .buttonStyle(.plain)
-    .help(captureTypeHelp(type))
+
+    container.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(container)
+    updateSelectionRail(animated: false)
   }
 
-  private func captureTypeHelp(_ type: CaptureContentType) -> String {
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override var wantsDefaultClipping: Bool { false }
+  override var fittingSize: NSSize { container.fittingSize }
+  override var intrinsicContentSize: NSSize { container.fittingSize }
+
+  override func layout() {
+    super.layout()
+    container.frame = bounds
+    updateSelectionRail(animated: false)
+  }
+
+  func update(selectedType: CaptureContentType, animated: Bool = true) {
+    guard self.selectedType != selectedType else { return }
+    self.selectedType = selectedType
+    for (type, button) in typeButtons {
+      button.isSelected = (type == selectedType)
+    }
+    updateSelectionRail(animated: animated)
+  }
+
+  private func updateSelectionRail(animated: Bool) {
+    let allCases = CaptureContentType.allCases
+    let selectedIndex = allCases.firstIndex(of: selectedType) ?? 0
+    let y = Self.buttonY(forIndex: selectedIndex, totalCount: allCases.count) + 4
+    let targetFrame = CGRect(x: 4, y: y, width: 36, height: 36)
+    if animated {
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = 0.20
+        context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        selectionRail.animator().frame = targetFrame
+      }
+    } else {
+      selectionRail.frame = targetFrame
+    }
+  }
+
+  private static func buttonY(forIndex index: Int, totalCount: Int) -> CGFloat {
+    // Top-to-bottom ordering in non-flipped Cocoa coordinates
+    let fromBottom = (totalCount - 1) - index
+    return CGFloat(fromBottom) * 48
+  }
+
+  private static func captureTypeHelp(_ type: CaptureContentType) -> String {
     switch type {
     case .screenshot:
       return "Screenshot (1, ⇧Tab)"
     case .video:
       return "Video (2, ⇧Tab)"
     }
+  }
+}
+
+@MainActor
+private final class CaptureTypeSidebarButton: NSView {
+  let type: CaptureContentType
+  var isSelected: Bool {
+    didSet { updateAppearance() }
+  }
+  private let onAction: () -> Void
+  private let iconView = NSImageView()
+  private let dotView = NSView()
+
+  init(type: CaptureContentType, isSelected: Bool, help: String, action: @escaping () -> Void) {
+    self.type = type
+    self.isSelected = isSelected
+    self.onAction = action
+    super.init(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+    wantsLayer = true
+    toolTip = help
+
+    iconView.imageAlignment = .alignCenter
+    iconView.imageScaling = .scaleNone
+    iconView.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(iconView)
+
+    dotView.wantsLayer = true
+    dotView.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+    dotView.layer?.cornerRadius = 2.5
+    dotView.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(dotView)
+
+    setAccessibilityElement(true)
+    setAccessibilityRole(.button)
+    setAccessibilityLabel(help)
+    updateAppearance()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func layout() {
+    super.layout()
+    iconView.frame = bounds
+    dotView.frame = CGRect(x: bounds.width - 12, y: 7, width: 5, height: 5)
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    let local = convert(event.locationInWindow, from: nil)
+    if bounds.contains(local) {
+      onAction()
+    }
+  }
+
+  private func updateAppearance() {
+    let config = NSImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
+    iconView.image = NSImage(systemSymbolName: type.symbolName, accessibilityDescription: toolTip)?
+      .withSymbolConfiguration(config)
+    iconView.contentTintColor = isSelected ? .controlAccentColor : NSColor.labelColor.withAlphaComponent(0.82)
+    dotView.isHidden = !isSelected
   }
 }

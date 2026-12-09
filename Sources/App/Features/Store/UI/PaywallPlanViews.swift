@@ -1,5 +1,5 @@
+import AppKit
 import StoreKit
-import SwiftUI
 
 enum PlanKind: String, CaseIterable, Identifiable {
   case lifetime
@@ -49,124 +49,178 @@ enum PlanKind: String, CaseIterable, Identifiable {
   }
 }
 
-struct PlanSelectionCard: View {
-  let product: Product
-  let plan: PlanKind
-  let localizer: AppLocalizer
-  let isSelected: Bool
-  let isOwned: Bool
-  let onSelect: () -> Void
+@MainActor
+final class PlanSelectionCardView: NSView {
+  private let cardView: AppKitCardView
+  private let onSelect: () -> Void
 
-  var body: some View {
-    Button(action: onSelect) {
-      HStack(alignment: .top, spacing: 12) {
-        VStack(alignment: .leading, spacing: 3) {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(plan.title(localizer: localizer))
-              .font(.headline)
-              .fontWeight(.semibold)
+  init(
+    product: Product,
+    plan: PlanKind,
+    localizer: AppLocalizer,
+    isSelected: Bool,
+    isOwned: Bool,
+    onSelect: @escaping () -> Void
+  ) {
+    self.onSelect = onSelect
+    cardView = AppKitCardView(
+      cornerRadius: 18,
+      borderWidth: isSelected ? 3 : 0.5,
+      fillColor: { paywallCardFillColor },
+      borderColor: { isSelected ? NSColor.controlAccentColor : paywallCardBorderColor }
+    )
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
 
-            if let badge = plan.badge(localizer: localizer) {
-              Text(badge)
-                .font(.caption2)
-                .fontWeight(.medium)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(.quaternary, in: Capsule())
-            }
-          }
+    cardView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(cardView)
 
-          Text(priceLine)
-            .font(.body)
-            .foregroundStyle(.primary)
+    let outerRow = NSStackView()
+    outerRow.orientation = .horizontal
+    outerRow.alignment = .top
+    outerRow.spacing = 12
+    outerRow.translatesAutoresizingMaskIntoConstraints = false
+    cardView.addSubview(outerRow)
 
-          Text(plan.detail(localizer: localizer))
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
+    let textStack = NSStackView()
+    textStack.orientation = .vertical
+    textStack.alignment = .leading
+    textStack.spacing = 3
+    textStack.translatesAutoresizingMaskIntoConstraints = false
 
-        Spacer()
+    let titleRow = NSStackView()
+    titleRow.orientation = .horizontal
+    titleRow.alignment = .firstBaseline
+    titleRow.spacing = 8
+    titleRow.translatesAutoresizingMaskIntoConstraints = false
 
-        Image(systemName: selectionSymbolName)
-          .font(.title3)
-          .symbolRenderingMode(.hierarchical)
-          .foregroundStyle(selectionColor)
-      }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 12)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(cardFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-      .overlay {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-          .stroke(isSelected ? Color.accentColor : cardStroke, lineWidth: isSelected ? 3 : 0.5)
-      }
-    }
-    .buttonStyle(.plain)
-  }
+    titleRow.addArrangedSubview(
+      AppKitUI.makeLabel(plan.title(localizer: localizer), font: .systemFont(ofSize: 13.5, weight: .semibold))
+    )
 
-  private var selectionSymbolName: String {
-    if isOwned {
-      return "checkmark.seal.fill"
-    }
-    return isSelected ? "checkmark.circle.fill" : "circle"
-  }
-
-  private var selectionColor: Color {
-    if isOwned {
-      return Color.accentColor
-    }
-    return isSelected ? Color.accentColor : .secondary.opacity(0.5)
-  }
-
-  private var priceLine: String {
-    if isOwned {
-      return String(localized: "Owned", bundle: localizer.bundle)
-    }
-    return String(format: String(localized: "%@ one time", bundle: localizer.bundle), product.displayPrice)
-  }
-
-  private var cardFill: Color {
-    paywallCardFillColor
-  }
-
-  private var cardStroke: Color {
-    paywallCardBorderColor
-  }
-}
-
-struct NativeSectionCard<Content: View>: View {
-  var padding: CGFloat = 14
-  @ViewBuilder let content: Content
-
-  var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-
-    content
-      .padding(padding)
-      .background(
-        shape.fill(cardFill)
+    if let badge = plan.badge(localizer: localizer) {
+      let badgePill = AppKitCardView(
+        cornerRadius: 8,
+        borderWidth: 0,
+        fillColor: { NSColor.quaternaryLabelColor },
+        borderColor: { .clear }
       )
-      .clipShape(shape)
-      .overlay(
-        shape.stroke(cardStroke, lineWidth: 0.5)
+      badgePill.translatesAutoresizingMaskIntoConstraints = false
+      let badgeLabel = AppKitUI.makeLabel(
+        badge,
+        font: .systemFont(ofSize: 10, weight: .medium),
+        color: .secondaryLabelColor
       )
+      badgePill.addSubview(badgeLabel)
+      NSLayoutConstraint.activate([
+        badgeLabel.leadingAnchor.constraint(equalTo: badgePill.leadingAnchor, constant: 7),
+        badgeLabel.trailingAnchor.constraint(equalTo: badgePill.trailingAnchor, constant: -7),
+        badgeLabel.topAnchor.constraint(equalTo: badgePill.topAnchor, constant: 2),
+        badgeLabel.bottomAnchor.constraint(equalTo: badgePill.bottomAnchor, constant: -2),
+      ])
+      titleRow.addArrangedSubview(badgePill)
+    }
+
+    let priceText: String
+    if isOwned {
+      priceText = String(localized: "Owned", bundle: localizer.bundle)
+    } else {
+      priceText = String(format: String(localized: "%@ one time", bundle: localizer.bundle), product.displayPrice)
+    }
+
+    let priceLabel = AppKitUI.makeLabel(priceText, font: .systemFont(ofSize: 13), color: .labelColor)
+    let detailLabel = AppKitUI.makeWrappingLabel(
+      plan.detail(localizer: localizer),
+      font: .systemFont(ofSize: 12),
+      color: .secondaryLabelColor
+    )
+
+    textStack.addArrangedSubview(titleRow)
+    textStack.addArrangedSubview(priceLabel)
+    textStack.addArrangedSubview(detailLabel)
+
+    let symbolName: String = isOwned ? "checkmark.seal.fill" : (isSelected ? "checkmark.circle.fill" : "circle")
+    let symbolColor: NSColor = (isOwned || isSelected)
+      ? .controlAccentColor
+      : NSColor.secondaryLabelColor.withAlphaComponent(0.5)
+    let selectionIcon = AppKitUI.makeSymbolImageView(symbolName, pointSize: 18, weight: .regular, tintColor: symbolColor)
+    selectionIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+    outerRow.addArrangedSubview(textStack)
+    outerRow.addArrangedSubview(AppKitUI.makeSpacer())
+    outerRow.addArrangedSubview(selectionIcon)
+
+    NSLayoutConstraint.activate([
+      cardView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      cardView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      cardView.topAnchor.constraint(equalTo: topAnchor),
+      cardView.bottomAnchor.constraint(equalTo: bottomAnchor),
+      outerRow.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 14),
+      outerRow.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -14),
+      outerRow.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
+      outerRow.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -12),
+    ])
+
+    setAccessibilityElement(true)
+    setAccessibilityRole(.radioButton)
+    setAccessibilityLabel("\(plan.title(localizer: localizer)), \(priceText)")
   }
 
-  private var cardFill: Color {
-    paywallCardFillColor
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
   }
 
-  private var cardStroke: Color {
-    paywallCardBorderColor
+  override func mouseUp(with event: NSEvent) {
+    let local = convert(event.locationInWindow, from: nil)
+    if bounds.contains(local) {
+      onSelect()
+    }
   }
 }
 
-var paywallCardFillColor: Color {
-  Color(nsColor: .controlBackgroundColor)
+@MainActor
+final class NativeSectionCardView: NSView {
+  private let cardView: AppKitCardView
+
+  init(padding: CGFloat = 14, content: NSView) {
+    cardView = AppKitCardView(
+      cornerRadius: 14,
+      borderWidth: 0.5,
+      fillColor: { paywallCardFillColor },
+      borderColor: { paywallCardBorderColor }
+    )
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+
+    cardView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(cardView)
+
+    content.translatesAutoresizingMaskIntoConstraints = false
+    cardView.addSubview(content)
+
+    NSLayoutConstraint.activate([
+      cardView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      cardView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      cardView.topAnchor.constraint(equalTo: topAnchor),
+      cardView.bottomAnchor.constraint(equalTo: bottomAnchor),
+      content.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: padding),
+      content.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -padding),
+      content.topAnchor.constraint(equalTo: cardView.topAnchor, constant: padding),
+      content.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -padding),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
 }
 
-var paywallCardBorderColor: Color {
-  Color.primary.opacity(0.16)
+var paywallCardFillColor: NSColor {
+  NSColor.controlBackgroundColor
+}
+
+var paywallCardBorderColor: NSColor {
+  NSColor.labelColor.withAlphaComponent(0.16)
 }

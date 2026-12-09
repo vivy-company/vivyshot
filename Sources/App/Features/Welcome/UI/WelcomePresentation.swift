@@ -1,5 +1,5 @@
 import AppKit
-import SwiftUI
+import Combine
 
 @MainActor
 final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
@@ -41,7 +41,8 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
   }
 
   func show(
-    onStartCapture: @escaping () -> Void
+    onStartCapture: @escaping () -> Void,
+    onOpenSettings: @escaping () -> Void = {}
   ) {
     guard let window else { return }
 
@@ -50,27 +51,24 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
     let contentSize = Self.contentSize(needsScreenRecordingPermission: needsPermission)
     window.title = String(localized: "Welcome to VivyShot", bundle: localizer.bundle)
     window.setContentSize(contentSize)
-    window.contentView = NSHostingView(
-      rootView: AnyView(
-        WelcomeView(
-          localizer: localizer,
-          settings: settings,
-          screenRecordingAllowed: !needsPermission,
-          onStartCapture: { [weak self] in
-            self?.completeWelcome()
-            onStartCapture()
-          },
-          onOpenSettings: { [weak self] in
-            self?.completeWelcome()
-          },
-          onOpenScreenRecordingSettings: {
-            openScreenRecordingSettings()
-          }
-        )
-        .environment(\.locale, localizer.locale)
-        .frame(width: contentSize.width, height: contentSize.height)
-      )
+    let controller = WelcomeViewController(
+      localizer: localizer,
+      settings: settings,
+      screenRecordingAllowed: !needsPermission,
+      onStartCapture: { [weak self] in
+        self?.completeWelcome()
+        onStartCapture()
+      },
+      onOpenSettings: { [weak self] in
+        self?.completeWelcome()
+        onOpenSettings()
+      },
+      onOpenScreenRecordingSettings: {
+        ScreenRecordingPermission.openSystemSettings()
+      }
     )
+    window.contentViewController = controller
+    window.setContentSize(contentSize)
     window.center()
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
@@ -91,220 +89,407 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
 }
 
 @MainActor
-private func openScreenRecordingSettings() {
-  ScreenRecordingPermission.openSystemSettings()
-}
+private final class WelcomeViewController: NSViewController {
+  private let localizer: AppLocalizer
+  private let settings: AppSettings
+  private var screenRecordingAllowed: Bool
+  private var screenRecordingRequestInProgress = false
+  private var screenRecordingRequestCompleted = false
+  private let onStartCapture: () -> Void
+  private let onOpenSettings: () -> Void
+  private let onOpenScreenRecordingSettings: () -> Void
 
-@MainActor
-private func requestScreenRecordingPermission() -> Bool {
-  ScreenRecordingPermission.requestAccess()
-}
+  private let rootStack = NSStackView()
+  private var cancellables: Set<AnyCancellable> = []
 
-@MainActor
-private struct WelcomeView: View {
-  @ObservedObject var localizer: AppLocalizer
-  @ObservedObject var settings: AppSettings
-  @State var screenRecordingAllowed: Bool
-  @State private var screenRecordingRequestInProgress = false
-  @State private var screenRecordingRequestCompleted = false
-  @Environment(\.openSettings) private var openSettings
+  init(
+    localizer: AppLocalizer,
+    settings: AppSettings,
+    screenRecordingAllowed: Bool,
+    onStartCapture: @escaping () -> Void,
+    onOpenSettings: @escaping () -> Void,
+    onOpenScreenRecordingSettings: @escaping () -> Void
+  ) {
+    self.localizer = localizer
+    self.settings = settings
+    self.screenRecordingAllowed = screenRecordingAllowed
+    self.onStartCapture = onStartCapture
+    self.onOpenSettings = onOpenSettings
+    self.onOpenScreenRecordingSettings = onOpenScreenRecordingSettings
+    super.init(nibName: nil, bundle: nil)
+  }
 
-  let onStartCapture: () -> Void
-  let onOpenSettings: () -> Void
-  let onOpenScreenRecordingSettings: () -> Void
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
 
-  var body: some View {
-    VStack(spacing: 26) {
-      header
-      featureList
-      shortcutHero
+  override func loadView() {
+    let rootView = NSView()
+    rootView.wantsLayer = true
+    view = rootView
 
-      if !screenRecordingAllowed {
-        screenRecordingPermissionRow
-      }
+    rootStack.orientation = .vertical
+    rootStack.alignment = .centerX
+    rootStack.spacing = 24
+    rootStack.translatesAutoresizingMaskIntoConstraints = false
+    rootView.addSubview(rootStack)
 
-      Spacer(minLength: 10)
-      actionRow
-    }
-    .padding(.horizontal, 40)
-    .padding(.top, 42)
-    .padding(.bottom, 48)
-    .onAppear {
-      screenRecordingAllowed = ScreenRecordingPermission.isGranted
+    NSLayoutConstraint.activate([
+      rootStack.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 40),
+      rootStack.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -40),
+      rootStack.topAnchor.constraint(equalTo: rootView.topAnchor, constant: 42),
+      rootStack.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -40),
+    ])
+
+    rebuildContent()
+    observeChanges()
+  }
+
+  override func viewDidAppear() {
+    super.viewDidAppear()
+    let allowed = ScreenRecordingPermission.isGranted
+    if allowed != screenRecordingAllowed {
+      screenRecordingAllowed = allowed
+      rebuildContent()
     }
   }
 
-  private var header: some View {
-    VStack(spacing: 14) {
-      Image(nsImage: NSApp.applicationIconImage)
-        .resizable()
-        .interpolation(.high)
-        .frame(width: 80, height: 80)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.14), radius: 10, y: 5)
-
-      VStack(spacing: 6) {
-        Text(localized("Welcome to VivyShot"))
-          .font(.system(.largeTitle, design: .rounded).weight(.bold))
-          .multilineTextAlignment(.center)
-
-        Text(localized("Capture screenshots and recordings from the menu bar or with one shortcut."))
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .multilineTextAlignment(.center)
-          .fixedSize(horizontal: false, vertical: true)
+  private func observeChanges() {
+    localizer.$language
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        self?.rebuildContent()
       }
-    }
+      .store(in: &cancellables)
+
+    settings.captureShortcutChanges
+      .receive(on: RunLoop.main)
+      .sink { [weak self] in
+        self?.rebuildContent()
+      }
+      .store(in: &cancellables)
   }
 
-  private var shortcutHero: some View {
-    VStack(spacing: 10) {
-      Text(settings.captureShortcutDisplay)
-        .font(.system(size: 38, weight: .semibold, design: .rounded))
-        .monospaced()
-        .lineLimit(1)
-        .minimumScaleFactor(0.7)
-        .accessibilityLabel(localized("Capture Shortcut"))
-
-      Text(localized("Press anywhere to capture a region."))
-        .font(.callout.weight(.medium))
-        .foregroundStyle(.secondary)
+  private func rebuildContent() {
+    for subview in rootStack.arrangedSubviews {
+      rootStack.removeArrangedSubview(subview)
+      subview.removeFromSuperview()
     }
-    .frame(maxWidth: .infinity)
-    .padding(.vertical, 24)
-    .padding(.horizontal, 18)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+
+    let header = makeHeader()
+    let featureList = makeFeatureList()
+    let shortcutHero = makeShortcutHero()
+
+    rootStack.addArrangedSubview(header)
+    header.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+
+    rootStack.addArrangedSubview(featureList)
+    featureList.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+
+    rootStack.addArrangedSubview(shortcutHero)
+    shortcutHero.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+
+    if !screenRecordingAllowed {
+      let permissionCard = makePermissionRow()
+      rootStack.addArrangedSubview(permissionCard)
+      permissionCard.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+    }
+
+    let spacer = AppKitUI.makeSpacer(orientation: .vertical)
+    spacer.heightAnchor.constraint(greaterThanOrEqualToConstant: 8).isActive = true
+    rootStack.addArrangedSubview(spacer)
+
+    let actions = makeActionRow()
+    rootStack.addArrangedSubview(actions)
+    actions.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+  }
+
+  private func makeHeader() -> NSView {
+    let stack = NSStackView()
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.spacing = 14
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    let iconContainer = NSView()
+    iconContainer.wantsLayer = true
+    iconContainer.layer?.shadowColor = NSColor.black.cgColor
+    iconContainer.layer?.shadowOpacity = 0.14
+    iconContainer.layer?.shadowRadius = 10
+    iconContainer.layer?.shadowOffset = CGSize(width: 0, height: -5)
+    iconContainer.translatesAutoresizingMaskIntoConstraints = false
+
+    let iconView = NSImageView(image: NSApp.applicationIconImage)
+    iconView.imageScaling = .scaleProportionallyUpOrDown
+    iconView.wantsLayer = true
+    iconView.layer?.cornerRadius = 18
+    iconView.layer?.cornerCurve = .continuous
+    iconView.layer?.masksToBounds = true
+    iconView.translatesAutoresizingMaskIntoConstraints = false
+    iconContainer.addSubview(iconView)
+
+    NSLayoutConstraint.activate([
+      iconContainer.widthAnchor.constraint(equalToConstant: 80),
+      iconContainer.heightAnchor.constraint(equalToConstant: 80),
+      iconView.leadingAnchor.constraint(equalTo: iconContainer.leadingAnchor),
+      iconView.trailingAnchor.constraint(equalTo: iconContainer.trailingAnchor),
+      iconView.topAnchor.constraint(equalTo: iconContainer.topAnchor),
+      iconView.bottomAnchor.constraint(equalTo: iconContainer.bottomAnchor),
+    ])
+
+    let titleFont: NSFont = {
+      let descriptor = NSFont.systemFont(ofSize: 26, weight: .bold).fontDescriptor.withDesign(.rounded)
+      return descriptor.flatMap { NSFont(descriptor: $0, size: 26) } ?? .systemFont(ofSize: 26, weight: .bold)
+    }()
+    let titleLabel = AppKitUI.makeLabel(
+      localized("Welcome to VivyShot"),
+      font: titleFont,
+      color: .labelColor,
+      alignment: .center
     )
+    let subtitleLabel = AppKitUI.makeWrappingLabel(
+      localized("Capture screenshots and recordings from the menu bar or with one shortcut."),
+      font: .systemFont(ofSize: 13),
+      color: .secondaryLabelColor,
+      alignment: .center
+    )
+
+    let textStack = NSStackView(views: [titleLabel, subtitleLabel])
+    textStack.orientation = .vertical
+    textStack.alignment = .centerX
+    textStack.spacing = 6
+    textStack.translatesAutoresizingMaskIntoConstraints = false
+
+    stack.addArrangedSubview(iconContainer)
+    stack.addArrangedSubview(textStack)
+    subtitleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    return stack
   }
 
-  private var featureList: some View {
-    VStack(spacing: 16) {
-      WelcomeFeatureRow(
+  private func makeFeatureList() -> NSView {
+    let stack = NSStackView()
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 16
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    let rows = [
+      makeFeatureRow(
         systemImage: "camera.viewfinder",
         title: localized("Capture"),
         detail: localized("Select a region, window, or screen.")
-      )
-      WelcomeFeatureRow(
+      ),
+      makeFeatureRow(
         systemImage: "pencil.and.outline",
         title: localized("Edit"),
         detail: localized("Annotate screenshots or prepare recordings.")
-      )
-      WelcomeFeatureRow(
+      ),
+      makeFeatureRow(
         systemImage: "square.and.arrow.up",
         title: localized("Share"),
         detail: localized("Copy, save, or export when you are done.")
-      )
+      ),
+    ]
+    for row in rows {
+      stack.addArrangedSubview(row)
+      row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
     }
+    return stack
   }
 
-  private var screenRecordingPermissionRow: some View {
-    HStack(alignment: .center, spacing: 12) {
-      Image(systemName: "exclamationmark.triangle.fill")
-        .font(.system(size: 18, weight: .semibold))
-        .foregroundStyle(.orange)
-        .frame(width: 30, height: 30)
+  private func makeFeatureRow(systemImage: String, title: String, detail: String) -> NSView {
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 13
+    row.translatesAutoresizingMaskIntoConstraints = false
 
-      VStack(alignment: .leading, spacing: 3) {
-        Text(localized("Screen Recording Permission"))
-          .font(.callout.weight(.semibold))
-        Text(localized("Needed before VivyShot can capture your screen."))
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
+    let icon = AppKitUI.makeSymbolImageView(systemImage, pointSize: 18, weight: .semibold, tintColor: .controlAccentColor)
+    NSLayoutConstraint.activate([
+      icon.widthAnchor.constraint(equalToConstant: 30),
+      icon.heightAnchor.constraint(equalToConstant: 30),
+    ])
 
-      Spacer(minLength: 8)
+    let titleLabel = AppKitUI.makeLabel(title, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor)
+    let detailLabel = AppKitUI.makeWrappingLabel(detail, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
 
-      VStack(alignment: .trailing, spacing: 6) {
-        Button(screenRecordingRequestInProgress ? localized("Checking…") : localized("Continue")) {
-          screenRecordingRequestInProgress = true
-          let allowed = requestScreenRecordingPermission()
-          screenRecordingAllowed = allowed
-          screenRecordingRequestInProgress = false
-          screenRecordingRequestCompleted = !allowed
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(screenRecordingRequestInProgress)
-        .controlSize(.regular)
+    let textStack = NSStackView(views: [titleLabel, detailLabel])
+    textStack.orientation = .vertical
+    textStack.alignment = .leading
+    textStack.spacing = 2
+    textStack.translatesAutoresizingMaskIntoConstraints = false
 
-        if screenRecordingRequestCompleted {
-          Button(localized("Open System Settings")) {
-            screenRecordingAllowed = ScreenRecordingPermission.isGranted
-            if !screenRecordingAllowed {
-              onOpenScreenRecordingSettings()
-            }
-          }
-          .controlSize(.small)
-        }
-      }
-    }
-    .padding(12)
-    .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: 12, style: .continuous)
-        .stroke(Color.orange.opacity(0.22), lineWidth: 1)
+    row.addArrangedSubview(icon)
+    row.addArrangedSubview(textStack)
+    return row
+  }
+
+  private func makeShortcutHero() -> NSView {
+    let card = AppKitCardView(
+      cornerRadius: 16,
+      borderWidth: 1,
+      fillColor: { NSColor.controlBackgroundColor },
+      borderColor: { NSColor.labelColor.withAlphaComponent(0.08) }
     )
+    card.translatesAutoresizingMaskIntoConstraints = false
+
+    let shortcutLabel = AppKitUI.makeLabel(
+      settings.captureShortcutDisplay,
+      font: .monospacedSystemFont(ofSize: 38, weight: .semibold),
+      color: .labelColor,
+      alignment: .center
+    )
+    shortcutLabel.setAccessibilityLabel(localized("Capture Shortcut"))
+
+    let captionLabel = AppKitUI.makeLabel(
+      localized("Press anywhere to capture a region."),
+      font: .systemFont(ofSize: 13, weight: .medium),
+      color: .secondaryLabelColor,
+      alignment: .center
+    )
+
+    let stack = NSStackView(views: [shortcutLabel, captionLabel])
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.spacing = 10
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
+      stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
+      stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 24),
+      stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -24),
+    ])
+
+    return card
   }
 
-  private var actionRow: some View {
-    VStack(spacing: 10) {
-      Button {
-        onStartCapture()
-      } label: {
-        Text(localized("Start Capture"))
-          .frame(maxWidth: .infinity)
-      }
-      .buttonStyle(.borderedProminent)
-      .controlSize(.large)
-      .frame(width: 280)
-      .keyboardShortcut(.defaultAction)
+  private func makePermissionRow() -> NSView {
+    let card = AppKitCardView(
+      cornerRadius: 12,
+      borderWidth: 1,
+      fillColor: { NSColor.systemOrange.withAlphaComponent(0.09) },
+      borderColor: { NSColor.systemOrange.withAlphaComponent(0.22) }
+    )
+    card.translatesAutoresizingMaskIntoConstraints = false
 
-      Button {
-        onOpenSettings()
-        SettingsWindowFocus.present(openSettings)
-      } label: {
-        Text(localized("Settings"))
-          .frame(maxWidth: .infinity)
-      }
-      .buttonStyle(.bordered)
-      .controlSize(.large)
-      .frame(width: 280)
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 12
+    row.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(row)
+
+    let icon = AppKitUI.makeSymbolImageView(
+      "exclamationmark.triangle.fill",
+      pointSize: 18,
+      weight: .semibold,
+      tintColor: .systemOrange
+    )
+    NSLayoutConstraint.activate([
+      icon.widthAnchor.constraint(equalToConstant: 30),
+      icon.heightAnchor.constraint(equalToConstant: 30),
+    ])
+
+    let titleLabel = AppKitUI.makeLabel(
+      localized("Screen Recording Permission"),
+      font: .systemFont(ofSize: 13, weight: .semibold),
+      color: .labelColor
+    )
+    let detailLabel = AppKitUI.makeWrappingLabel(
+      localized("Needed before VivyShot can capture your screen."),
+      font: .systemFont(ofSize: 11.5),
+      color: .secondaryLabelColor
+    )
+    let textStack = NSStackView(views: [titleLabel, detailLabel])
+    textStack.orientation = .vertical
+    textStack.alignment = .leading
+    textStack.spacing = 3
+    textStack.translatesAutoresizingMaskIntoConstraints = false
+
+    let buttonStack = NSStackView()
+    buttonStack.orientation = .vertical
+    buttonStack.alignment = .trailing
+    buttonStack.spacing = 6
+    buttonStack.translatesAutoresizingMaskIntoConstraints = false
+
+    let continueButton = ClosureButton(
+      title: screenRecordingRequestInProgress ? localized("Checking…") : localized("Continue")
+    ) { [weak self] in
+      guard let self else { return }
+      self.screenRecordingRequestInProgress = true
+      self.rebuildContent()
+      let allowed = ScreenRecordingPermission.requestAccess()
+      self.screenRecordingAllowed = allowed
+      self.screenRecordingRequestInProgress = false
+      self.screenRecordingRequestCompleted = !allowed
+      self.rebuildContent()
     }
-    .font(.body.weight(.semibold))
-    .frame(maxWidth: .infinity, alignment: .center)
+    continueButton.bezelColor = .controlAccentColor
+    continueButton.controlSize = .regular
+    continueButton.isEnabled = !screenRecordingRequestInProgress
+    buttonStack.addArrangedSubview(continueButton)
+
+    if screenRecordingRequestCompleted {
+      let openSystemButton = ClosureButton(title: localized("Open System Settings")) { [weak self] in
+        guard let self else { return }
+        self.screenRecordingAllowed = ScreenRecordingPermission.isGranted
+        if !self.screenRecordingAllowed {
+          self.onOpenScreenRecordingSettings()
+        } else {
+          self.rebuildContent()
+        }
+      }
+      openSystemButton.controlSize = .small
+      buttonStack.addArrangedSubview(openSystemButton)
+    }
+
+    row.addArrangedSubview(icon)
+    row.addArrangedSubview(textStack)
+    row.addArrangedSubview(AppKitUI.makeSpacer())
+    row.addArrangedSubview(buttonStack)
+
+    NSLayoutConstraint.activate([
+      row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+      row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+      row.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+      row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+    ])
+
+    return card
+  }
+
+  private func makeActionRow() -> NSView {
+    let stack = NSStackView()
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.spacing = 10
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    let startButton = ClosureButton(title: localized("Start Capture")) { [weak self] in
+      self?.onStartCapture()
+    }
+    startButton.bezelColor = .controlAccentColor
+    startButton.controlSize = .large
+    startButton.font = .systemFont(ofSize: 13, weight: .semibold)
+    startButton.keyEquivalent = "\r"
+    startButton.widthAnchor.constraint(equalToConstant: 280).isActive = true
+
+    let settingsButton = ClosureButton(title: localized("Settings")) { [weak self] in
+      self?.onOpenSettings()
+    }
+    settingsButton.controlSize = .large
+    settingsButton.font = .systemFont(ofSize: 13, weight: .semibold)
+    settingsButton.widthAnchor.constraint(equalToConstant: 280).isActive = true
+
+    stack.addArrangedSubview(startButton)
+    stack.addArrangedSubview(settingsButton)
+    return stack
   }
 
   private func localized(_ key: String) -> String {
     localizer.string(key)
-  }
-}
-
-@MainActor
-private struct WelcomeFeatureRow: View {
-  let systemImage: String
-  let title: String
-  let detail: String
-
-  var body: some View {
-    HStack(alignment: .center, spacing: 13) {
-      Image(systemName: systemImage)
-        .font(.system(size: 18, weight: .semibold))
-        .foregroundStyle(Color.accentColor)
-        .frame(width: 30, height: 30)
-
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title)
-          .font(.callout.weight(.semibold))
-        Text(detail)
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-
-      Spacer(minLength: 0)
-    }
   }
 }

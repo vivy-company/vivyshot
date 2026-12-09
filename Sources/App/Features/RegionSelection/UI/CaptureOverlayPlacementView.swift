@@ -1,7 +1,6 @@
 import AppKit
 import CoreGraphics
 import QuartzCore
-import SwiftUI
 
 enum CaptureOverlayPlacementKind {
   case webcam
@@ -35,7 +34,7 @@ final class CaptureOverlayPlacementView: NSView {
   private var dragStartLocation: CGPoint = .zero
   private var activeInteraction: OverlayFrameInteraction = .move
   private let webcamPreview = WebcamPreviewSession()
-  private var keystrokeHostingView: NSHostingView<KeystrokeOverlayGlassCapsule>?
+  private var keystrokeCapsuleView: KeystrokeOverlayGlassCapsuleView?
 
   private enum OverlayFrameInteraction {
     case move
@@ -53,19 +52,15 @@ final class CaptureOverlayPlacementView: NSView {
     layer?.shadowRadius = 10
     layer?.shadowOffset = CGSize(width: 0, height: -2)
     if kind == .keystroke {
-      let host = NSHostingView(
-        rootView: KeystrokeOverlayGlassCapsule(
-          text: "⌘K",
-          style: keystrokeStyle,
-          size: keystrokeSize,
-          showsResizeGrip: true
-        )
+      let capsule = KeystrokeOverlayGlassCapsuleView(
+        text: "⌘K",
+        style: keystrokeStyle,
+        size: keystrokeSize,
+        showsResizeGrip: true
       )
-      host.translatesAutoresizingMaskIntoConstraints = true
-      host.wantsLayer = true
-      host.layer?.backgroundColor = NSColor.clear.cgColor
-      addSubview(host)
-      keystrokeHostingView = host
+      capsule.translatesAutoresizingMaskIntoConstraints = true
+      addSubview(capsule)
+      keystrokeCapsuleView = capsule
     }
   }
 
@@ -130,7 +125,7 @@ final class CaptureOverlayPlacementView: NSView {
     webcamPreview.previewLayer?.frame = bounds
     layer?.cornerRadius = kind == .webcam && webcamShape == .circle ? min(bounds.width, bounds.height) * 0.5 : (kind == .webcam ? 18 : 14)
     CATransaction.commit()
-    keystrokeHostingView?.frame = bounds
+    keystrokeCapsuleView?.frame = bounds
   }
 
   func updateWebcamPreview(preferredDeviceID: String) {
@@ -159,7 +154,7 @@ final class CaptureOverlayPlacementView: NSView {
 
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
-    if kind == .keystroke, keystrokeHostingView != nil {
+    if kind == .keystroke, keystrokeCapsuleView != nil {
       return
     }
 
@@ -285,12 +280,8 @@ final class CaptureOverlayPlacementView: NSView {
   }
 
   private func updateKeystrokeHostingView() {
-    keystrokeHostingView?.rootView = KeystrokeOverlayGlassCapsule(
-      text: "⌘K",
-      style: keystrokeStyle,
-      size: keystrokeSize,
-      showsResizeGrip: true
-    )
+    keystrokeCapsuleView?.style = keystrokeStyle
+    keystrokeCapsuleView?.size = keystrokeSize
   }
 
 }

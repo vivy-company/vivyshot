@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 @MainActor
 final class PaywallWindowController: NSWindowController, NSWindowDelegate {
@@ -34,14 +33,13 @@ final class PaywallWindowController: NSWindowController, NSWindowDelegate {
     window.center()
     window.setContentSize(contentSize)
     window.contentMinSize = Self.minimumContentSize(storeManager: storeManager)
-    window.contentView = NSHostingView(rootView: AnyView(Self.makePaywallView(
-      copy: copy,
-      localizer: localizer,
+    window.contentViewController = PaywallViewController(
       storeManager: storeManager,
+      localizer: localizer,
       dismissPaywall: { [weak window] in
         window?.close()
       }
-    )))
+    )
 
     super.init(window: window)
     window.toolbar = makeToolbar()
@@ -58,25 +56,13 @@ final class PaywallWindowController: NSWindowController, NSWindowDelegate {
     AppDockPresence.track(dockPresenceReason, window: window)
     let copy = Self.toolbarCopy(storeManager: storeManager, localizer: localizer)
     let contentSize = Self.contentSize(storeManager: storeManager)
-    if let hostingView = window.contentView as? NSHostingView<AnyView> {
-      hostingView.rootView = AnyView(Self.makePaywallView(
-        copy: copy,
-        localizer: localizer,
-        storeManager: storeManager,
-        dismissPaywall: { [weak window] in
-          window?.close()
-        }
-      ))
-    } else {
-      window.contentView = NSHostingView(rootView: AnyView(Self.makePaywallView(
-        copy: copy,
-        localizer: localizer,
-        storeManager: storeManager,
-        dismissPaywall: { [weak window] in
-          window?.close()
-        }
-      )))
-    }
+    window.contentViewController = PaywallViewController(
+      storeManager: storeManager,
+      localizer: localizer,
+      dismissPaywall: { [weak window] in
+        window?.close()
+      }
+    )
     window.title = copy.title
     window.subtitle = copy.subtitle
     window.toolbar = makeToolbar()
@@ -126,24 +112,9 @@ final class PaywallWindowController: NSWindowController, NSWindowDelegate {
     )
   }
 
-  private static func makePaywallView(
-    copy: ToolbarCopy,
-    localizer: AppLocalizer,
-    storeManager: StoreManager,
-    dismissPaywall: @escaping () -> Void
-  ) -> some View {
-    NavigationStack {
-      PaywallView(storeManager: storeManager, localizer: localizer, dismissPaywall: dismissPaywall)
-        .navigationTitle(copy.title)
-        .navigationSubtitle(copy.subtitle)
-    }
-      .environment(\.locale, localizer.locale)
-  }
-
   func windowWillClose(_ notification: Notification) {
     guard let window else { return }
     window.orderOut(nil)
     AppDockPresence.release(dockPresenceReason)
   }
-
 }

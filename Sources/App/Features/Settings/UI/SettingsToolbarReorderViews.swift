@@ -1,4 +1,4 @@
-import SwiftUI
+import AppKit
 
 protocol SettingsToolbarTool: Identifiable, Equatable {
   var title: String { get }
@@ -15,132 +15,202 @@ extension SettingsToolbarTool where Self: RawRepresentable {
 extension AnnotationTool: SettingsToolbarTool {}
 extension RecordingTool: SettingsToolbarTool {}
 
-struct ReorderHandleGlyph: View {
-  let active: Bool
+private final class ReorderHandleGlyphView: NSView {
+  var isActive = false {
+    didSet { needsDisplay = true }
+  }
 
-  var body: some View {
-    VStack(spacing: 2) {
-      ForEach(0 ..< 4, id: \.self) { _ in
-        Capsule(style: .continuous)
-          .frame(width: 11, height: 1.5)
-      }
+  override init(frame frameRect: NSRect) {
+    super.init(frame: CGRect(x: 0, y: 0, width: 18, height: 18))
+    translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      widthAnchor.constraint(equalToConstant: 18),
+      heightAnchor.constraint(equalToConstant: 18),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    super.draw(dirtyRect)
+    let color = isActive ? NSColor.labelColor : NSColor.tertiaryLabelColor
+    color.setFill()
+    let lineWidth: CGFloat = 11
+    let lineHeight: CGFloat = 1.5
+    let spacing: CGFloat = 2
+    let totalHeight = 4 * lineHeight + 3 * spacing
+    let startX = (bounds.width - lineWidth) * 0.5
+    let startY = (bounds.height - totalHeight) * 0.5
+    for i in 0..<4 {
+      let y = startY + CGFloat(i) * (lineHeight + spacing)
+      NSBezierPath(roundedRect: CGRect(x: startX, y: y, width: lineWidth, height: lineHeight), xRadius: 0.75, yRadius: 0.75).fill()
     }
-    .foregroundStyle(active ? .primary : .tertiary)
-    .frame(width: 18, height: 18)
-    .padding(.trailing, 2)
   }
 }
 
+/// Pure AppKit drag-and-drop reorderable list for screenshot and video toolbar tools.
 @MainActor
-struct SettingsToolbarReorderList<Tool: SettingsToolbarTool>: View {
-  let displayedTools: [Tool]
-  let currentOrder: [Tool]
-  @Binding var draggingTool: Tool?
-  let visibilityBinding: (Tool) -> Binding<Bool>
-  let onMove: (IndexSet, Int) -> Void
+final class SettingsToolbarReorderListView<Tool: SettingsToolbarTool>: NSView, NSTableViewDataSource, NSTableViewDelegate {
+  private static var dragPasteboardType: NSPasteboard.PasteboardType {
+    NSPasteboard.PasteboardType("com.vivyshot.settings.toolbar-tool-row")
+  }
 
-  var body: some View {
-    VStack(spacing: 0) {
-      ForEach(displayedTools) { tool in
-        SettingsToolbarReorderRow(
-          tool: tool,
-          draggingTool: $draggingTool,
-          visibilityBinding: visibilityBinding(tool)
-        )
-        .onDrop(
-          of: ["public.text"],
-          delegate: SettingsToolDropDelegate(
-            target: tool,
-            currentOrder: currentOrder,
-            draggingTool: $draggingTool,
-            onMove: onMove
-          )
-        )
+  private let displayedTools: [Tool]
+  private let currentOrder: [Tool]
+  private let isToolVisible: (Tool) -> Bool
+  private let setToolVisible: (Tool, Bool) -> Void
+  private let onMove: (IndexSet, Int) -> Void
+  private let localizer: AppLocalizer
 
-        if tool != displayedTools.last {
-          Divider().opacity(0.35)
-        }
-      }
+  private let tableView = NSTableView()
+  private let rowHeightValue: CGFloat = 30
+
+  init(
+    displayedTools: [Tool],
+    currentOrder: [Tool],
+    localizer: AppLocalizer = AppLocalizer.shared,
+    isToolVisible: @escaping (Tool) -> Bool,
+    setToolVisible: @escaping (Tool, Bool) -> Void,
+    onMove: @escaping (IndexSet, Int) -> Void
+  ) {
+    self.displayedTools = displayedTools
+    self.currentOrder = currentOrder
+    self.localizer = localizer
+    self.isToolVisible = isToolVisible
+    self.setToolVisible = setToolVisible
+    self.onMove = onMove
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+
+    let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("tool"))
+    column.resizingMask = .autoresizingMask
+    tableView.addTableColumn(column)
+    tableView.headerView = nil
+    tableView.backgroundColor = .clear
+    tableView.selectionHighlightStyle = .none
+    tableView.intercellSpacing = NSSize(width: 0, height: 1)
+    tableView.gridStyleMask = .solidHorizontalGridLineMask
+    tableView.gridColor = NSColor.separatorColor.withAlphaComponent(0.35)
+    tableView.rowHeight = rowHeightValue
+    tableView.style = .plain
+    tableView.usesAutomaticRowHeights = false
+    tableView.registerForDraggedTypes([Self.dragPasteboardType])
+    tableView.setDraggingSourceOperationMask(.move, forLocal: true)
+    tableView.dataSource = self
+    tableView.delegate = self
+    tableView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(tableView)
+
+    let totalHeight = max(rowHeightValue, CGFloat(displayedTools.count) * (rowHeightValue + 1))
+    NSLayoutConstraint.activate([
+      tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      tableView.topAnchor.constraint(equalTo: topAnchor),
+      tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
+      heightAnchor.constraint(equalToConstant: totalHeight),
+    ])
+    tableView.reloadData()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  func numberOfRows(in tableView: NSTableView) -> Int {
+    displayedTools.count
+  }
+
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+    guard displayedTools.indices.contains(row) else { return nil }
+    let tool = displayedTools[row]
+
+    let cell = NSView()
+    let stack = NSStackView()
+    stack.orientation = .horizontal
+    stack.alignment = .centerY
+    stack.spacing = 10
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    cell.addSubview(stack)
+
+    let icon = AppKitUI.makeSymbolImageView(tool.symbolName, pointSize: 13, weight: .regular, tintColor: .secondaryLabelColor)
+    icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
+
+    let label = AppKitUI.makeLabel(tool.title, font: .systemFont(ofSize: 13), color: .labelColor)
+
+    let checkbox = ClosureCheckbox(isOn: isToolVisible(tool)) { [setToolVisible] visible in
+      setToolVisible(tool, visible)
     }
-    .padding(4)
-    .onDrop(of: ["public.text"], isTargeted: nil) { _ in
-      draggingTool = nil
+
+    let handle = ReorderHandleGlyphView()
+    handle.toolTip = String(localized: "Drag to reorder", bundle: localizer.bundle)
+
+    stack.addArrangedSubview(icon)
+    stack.addArrangedSubview(label)
+    stack.addArrangedSubview(AppKitUI.makeSpacer())
+    stack.addArrangedSubview(checkbox)
+    stack.addArrangedSubview(handle)
+
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+      stack.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+      stack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+    ])
+    return cell
+  }
+
+  func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+    let item = NSPasteboardItem()
+    item.setString("\(row)", forType: Self.dragPasteboardType)
+    return item
+  }
+
+  func tableView(
+    _ tableView: NSTableView,
+    validateDrop info: NSDraggingInfo,
+    proposedRow row: Int,
+    proposedDropOperation dropOperation: NSTableView.DropOperation
+  ) -> NSDragOperation {
+    if dropOperation == .on {
+      tableView.setDropRow(row, dropOperation: .above)
+    }
+    return .move
+  }
+
+  func tableView(
+    _ tableView: NSTableView,
+    acceptDrop info: NSDraggingInfo,
+    row destinationDisplayedIndex: Int,
+    dropOperation: NSTableView.DropOperation
+  ) -> Bool {
+    guard let string = info.draggingPasteboard.string(forType: Self.dragPasteboardType),
+          let sourceDisplayedIndex = Int(string),
+          displayedTools.indices.contains(sourceDisplayedIndex)
+    else {
       return false
     }
-  }
-}
 
-@MainActor
-private struct SettingsToolbarReorderRow<Tool: SettingsToolbarTool>: View {
-  let tool: Tool
-  @Binding var draggingTool: Tool?
-  let visibilityBinding: Binding<Bool>
-  @ObservedObject private var localizer = AppLocalizer.shared
-
-  var body: some View {
-    HStack(spacing: 10) {
-      Image(systemName: tool.symbolName)
-        .frame(width: 18)
-        .foregroundStyle(.secondary)
-
-      Text(tool.title)
-        .frame(maxWidth: .infinity, alignment: .leading)
-
-      Toggle("", isOn: visibilityBinding)
-        .toggleStyle(.checkbox)
-        .labelsHidden()
-
-      ReorderHandleGlyph(active: draggingTool == tool)
-        .onDrag {
-          draggingTool = tool
-          return NSItemProvider(object: NSString(string: tool.dragRepresentation))
-        }
-        .help(String(localized: "Drag to reorder", bundle: localizer.bundle))
-    }
-    .padding(.horizontal, 4)
-    .padding(.vertical, 5)
-    .contentShape(Rectangle())
-    .background(
-      RoundedRectangle(cornerRadius: 7)
-        .fill(draggingTool == tool ? Color.primary.opacity(0.08) : .clear)
-    )
-  }
-}
-
-struct SettingsToolDropDelegate<Tool: Equatable>: DropDelegate {
-  let target: Tool
-  let currentOrder: [Tool]
-  @Binding var draggingTool: Tool?
-  let onMove: (IndexSet, Int) -> Void
-
-  func dropEntered(info: DropInfo) {
-    guard let draggingTool else {
-      return
-    }
-    guard draggingTool != target else {
-      return
-    }
-    guard let fromIndex = currentOrder.firstIndex(of: draggingTool),
-          let toIndex = currentOrder.firstIndex(of: target)
-    else {
-      return
-    }
-    guard currentOrder[toIndex] != draggingTool else {
-      return
+    let movingTool = displayedTools[sourceDisplayedIndex]
+    guard let fromOrderIndex = currentOrder.firstIndex(of: movingTool) else {
+      return false
     }
 
-    let destination = toIndex > fromIndex ? toIndex + 1 : toIndex
-    withAnimation(.easeInOut(duration: 0.12)) {
-      onMove(IndexSet(integer: fromIndex), destination)
+    let toOrderIndex: Int
+    if destinationDisplayedIndex >= displayedTools.count {
+      toOrderIndex = currentOrder.count
+    } else {
+      let targetTool = displayedTools[destinationDisplayedIndex]
+      toOrderIndex = currentOrder.firstIndex(of: targetTool) ?? currentOrder.count
     }
-  }
 
-  func dropUpdated(info: DropInfo) -> DropProposal? {
-    DropProposal(operation: .move)
-  }
+    guard fromOrderIndex != toOrderIndex else {
+      return false
+    }
 
-  func performDrop(info: DropInfo) -> Bool {
-    draggingTool = nil
+    onMove(IndexSet(integer: fromOrderIndex), toOrderIndex)
     return true
   }
 }

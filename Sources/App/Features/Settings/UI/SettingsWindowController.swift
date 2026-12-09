@@ -1,284 +1,186 @@
 import AppKit
-import SwiftUI
+import Combine
 
-/// Root settings UI for app, capture, recording, statistics, license, and about sections.
+/// Pure AppKit Settings window backed by a toolbar-style NSTabViewController.
 @MainActor
-struct SettingsView: View {
-  private enum SettingsTab: String, CaseIterable, Identifiable {
-    case general
-    case appearance
-    case screenshot
-    case video
-    case statistics
-    case license
-    case about
+final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+  private let settings: AppSettings
+  private let localizer: AppLocalizer
+  private let storeManager: StoreManager
+  private let statisticsStore: StatisticsStore
+  private let launchAtLoginController: LaunchAtLoginController
+  private let presentPaywall: () -> Void
+  private let previewActions: SettingsPreviewActions
 
-    var id: String { rawValue }
+  private let tabViewController = NSTabViewController()
+  private var videoTabController: SettingsVideoTabViewController?
+  private var reviewerModeSheetController: ReviewerModeSheetController?
+  private var languageCancellable: AnyCancellable?
 
-    var title: String {
-      switch self {
-      case .general:
-        return AppLocalizer.shared.string("General")
-      case .appearance:
-        return AppLocalizer.shared.string("Appearance")
-      case .screenshot:
-        return AppLocalizer.shared.string("Screenshot")
-      case .video:
-        return AppLocalizer.shared.string("Video")
-      case .statistics:
-        return AppLocalizer.shared.string("Statistics")
-      case .license:
-        return AppLocalizer.shared.string("License")
-      case .about:
-        return AppLocalizer.shared.string("About")
-      }
-    }
+  private struct TabDefinition {
+    let identifier: String
+    let titleKey: String
+    let symbolName: String
+    let viewController: NSViewController
   }
 
-  @ObservedObject var settings: AppSettings
-  @ObservedObject var localizer: AppLocalizer
-  @ObservedObject var storeManager: StoreManager
-  let statisticsStore: StatisticsStore
-  @ObservedObject var launchAtLoginController: LaunchAtLoginController
-  let presentPaywall: () -> Void
-  let previewActions: SettingsPreviewActions
-  @State private var selectedTab: SettingsTab = .general
-  @State var isRecordingShortcut = false
-  @State var availableFamilies: [String] = AppSettings.availableTextFontFamilyNames()
-  @State var draggingScreenshotTool: AnnotationTool?
-  @State var draggingVideoTool: RecordingTool?
-  @State var isReviewerModeSheetPresented = false
-  @State var visibleOverlayPreviews: Set<RecordingOverlaySettingsPreviewKind> = []
-  var captureTransitionEffectsVisible: Bool { true }
-  var microphoneFeatureVisible: Bool { true }
-  var webcamFeatureVisible: Bool { true }
-  var keystrokesFeatureVisible: Bool { true }
-  let overlaySettingsLabelWidth: CGFloat = 108
+  private var tabDefinitions: [TabDefinition] = []
 
-  var body: some View {
-    TabView(selection: $selectedTab) {
-      settingsContainer {
-        languageSection
-        startupSection
-        shortcutSection
-        captureDefaultsSection
-        savingSection
-      }
-      .tabItem { Label(SettingsTab.general.title, systemImage: "gearshape") }
-      .tag(SettingsTab.general)
+  init(
+    settings: AppSettings,
+    localizer: AppLocalizer,
+    storeManager: StoreManager,
+    statisticsStore: StatisticsStore,
+    launchAtLoginController: LaunchAtLoginController,
+    presentPaywall: @escaping () -> Void,
+    previewActions: SettingsPreviewActions
+  ) {
+    self.settings = settings
+    self.localizer = localizer
+    self.storeManager = storeManager
+    self.statisticsStore = statisticsStore
+    self.launchAtLoginController = launchAtLoginController
+    self.presentPaywall = presentPaywall
+    self.previewActions = previewActions
 
-      settingsContainer {
-        appearanceSection
-      }
-      .tabItem { Label(SettingsTab.appearance.title, systemImage: "paintpalette") }
-      .tag(SettingsTab.appearance)
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 600, height: 640),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered,
+      defer: false
+    )
+    window.title = localizer.string("Settings")
+    window.toolbarStyle = .preference
+    window.backgroundColor = .windowBackgroundColor
+    window.isReleasedWhenClosed = false
+    window.contentMinSize = NSSize(width: 520, height: 620)
+    window.setContentSize(NSSize(width: 600, height: 640))
 
-      settingsContainer {
-        windowScreenshotSection
-        screenshotDrawingSection
-        screenshotToolbarSection
-        textToolSection
-        if captureTransitionEffectsVisible {
-          effectsSection
-        }
-      }
-      .tabItem { Label(SettingsTab.screenshot.title, systemImage: "camera") }
-      .tag(SettingsTab.screenshot)
+    super.init(window: window)
+    window.delegate = self
 
-      settingsContainer {
-        recordingSection
-        windowRecordingSection
-        audioSection
-        if webcamFeatureVisible {
-          webcamOverlaySection
-        }
-        pointerEffectsSection
-        advancedCaptureSection
-        recordingToolbarSection
-      }
-      .tabItem { Label(SettingsTab.video.title, systemImage: "record.circle") }
-      .tag(SettingsTab.video)
-
-      StatisticsView(
-        presentation: .settings,
-        storeManager: storeManager,
-        statisticsStore: statisticsStore,
-        onUpgrade: presentPaywall
-      )
-        .tabItem { Label(SettingsTab.statistics.title, systemImage: "chart.bar.xaxis") }
-        .tag(SettingsTab.statistics)
-
-      StoreSettingsView(storeManager: storeManager, localizer: localizer, presentPaywall: presentPaywall)
-      .tabItem { Label(SettingsTab.license.title, systemImage: "sparkles") }
-      .tag(SettingsTab.license)
-
-      settingsContainer {
-        aboutHeroSection
-        aboutLinksSection
-        aboutContactSection
-        aboutAppsSection
-      }
-      .tabItem { Label(SettingsTab.about.title, systemImage: "info.circle") }
-      .tag(SettingsTab.about)
-    }
-    .frame(minWidth: 500, minHeight: 620)
-    .onAppear {
-      availableFamilies = AppSettings.availableTextFontFamilyNames()
-      launchAtLoginController.refresh()
-    }
-    .onDisappear {
-      previewActions.closeAllRecordingOverlayPreviews()
-      visibleOverlayPreviews.removeAll()
-    }
-    .background(SettingsWindowFocusReader())
-    .sheet(isPresented: $isReviewerModeSheetPresented) {
-      ReviewerModeSheet(storeManager: storeManager)
-    }
+    configureTabs()
+    window.contentViewController = tabViewController
+    observeLanguageChanges()
   }
 
-  private func settingsContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-    ScrollView {
-      Form {
-        content()
-      }
-      .formStyle(.grouped)
-      .frame(maxWidth: 560)
-      .padding(14)
-    }
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
   }
 
-  func localized(_ value: String.LocalizationValue) -> String {
-    localizer.string(value)
-  }
-
-  func localized(_ value: String) -> String {
-    localizer.string(value)
-  }
-
-}
-
-@MainActor
-enum SettingsWindowFocus {
-  private static weak var settingsWindow: NSWindow?
-  private static var closeObserver: NSObjectProtocol?
-
-  static func present(_ openSettings: OpenSettingsAction) {
-    AppDockPresence.acquire(.settings)
-    NSApp.activate(ignoringOtherApps: true)
-    openSettings()
-    focusSoon()
-  }
-
-  static func register(_ window: NSWindow) {
-    let shouldFocus = settingsWindow !== window
-    if shouldFocus || closeObserver == nil {
-      trackSettingsWindow(window)
+  func show() {
+    guard let window else { return }
+    AppDockPresence.track(.settings, window: window)
+    launchAtLoginController.refresh()
+    updateTabLabels()
+    if !window.isVisible {
+      window.center()
     }
-    settingsWindow = window
-    if shouldFocus {
-      focus(window)
-    }
-  }
-
-  private static func focusSoon() {
-    DispatchQueue.main.async {
-      focusRegisteredOrDiscoveredWindow()
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-      focusRegisteredOrDiscoveredWindow()
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-      focusRegisteredOrDiscoveredWindow()
-    }
-  }
-
-  private static func focusRegisteredOrDiscoveredWindow() {
-    if settingsWindow == nil {
-      registerSettingsWindowIfVisibleToAppKit()
-    }
-    guard let settingsWindow else {
-      return
-    }
-    focus(settingsWindow)
-  }
-
-  private static func registerSettingsWindowIfVisibleToAppKit() {
-    guard let window = NSApp.windows.first(where: { $0.containsSettingsWindowReader }) else {
-      return
-    }
-    register(window)
-  }
-
-  private static func focus(_ window: NSWindow) {
-    NSApp.activate(ignoringOtherApps: true)
     window.deminiaturize(nil)
     window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
   }
 
-  private static func trackSettingsWindow(_ window: NSWindow) {
-    if let closeObserver {
-      NotificationCenter.default.removeObserver(closeObserver)
-    }
-
-    AppDockPresence.track(.settings, window: window)
-    closeObserver = NotificationCenter.default.addObserver(
-      forName: NSWindow.willCloseNotification,
-      object: window,
-      queue: .main
-    ) { _ in
-      Task { @MainActor in
-        releaseSettingsWindow()
-      }
-    }
-  }
-
-  private static func releaseSettingsWindow() {
-    if let closeObserver {
-      NotificationCenter.default.removeObserver(closeObserver)
-      self.closeObserver = nil
-    }
-    settingsWindow = nil
+  func windowWillClose(_ notification: Notification) {
+    videoTabController?.closeAllOverlayPreviews()
+    previewActions.closeAllRecordingOverlayPreviews()
     AppDockPresence.release(.settings)
   }
-}
 
-private struct SettingsWindowFocusReader: NSViewRepresentable {
-  func makeNSView(context: Context) -> SettingsWindowReaderView {
-    let view = SettingsWindowReaderView()
-    view.registerWindowIfAvailable()
-    return view
-  }
+  private func configureTabs() {
+    tabViewController.tabStyle = .toolbar
+    tabViewController.transitionOptions = []
 
-  func updateNSView(_ nsView: SettingsWindowReaderView, context: Context) {
-    nsView.registerWindowIfAvailable()
-  }
-}
+    let generalTab = SettingsGeneralTabViewController(
+      settings: settings,
+      localizer: localizer,
+      launchAtLoginController: launchAtLoginController
+    )
+    let appearanceTab = SettingsAppearanceTabViewController(
+      settings: settings,
+      localizer: localizer
+    )
+    let screenshotTab = SettingsScreenshotTabViewController(
+      settings: settings,
+      localizer: localizer,
+      storeManager: storeManager,
+      previewActions: previewActions
+    )
+    let videoTab = SettingsVideoTabViewController(
+      settings: settings,
+      localizer: localizer,
+      previewActions: previewActions
+    )
+    videoTabController = videoTab
 
-private final class SettingsWindowReaderView: NSView {
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    registerWindowIfAvailable()
-  }
+    let statisticsTab = StatisticsViewController(
+      presentation: .settings,
+      storeManager: storeManager,
+      statisticsStore: statisticsStore,
+      localizer: localizer,
+      onUpgrade: presentPaywall
+    )
+    let licenseTab = StoreSettingsViewController(
+      storeManager: storeManager,
+      localizer: localizer,
+      presentPaywall: presentPaywall
+    )
+    let aboutTab = SettingsAboutTabViewController(
+      settings: settings,
+      localizer: localizer,
+      onPresentReviewerMode: { [weak self] in
+        self?.presentReviewerModeSheet()
+      }
+    )
 
-  func registerWindowIfAvailable() {
-    guard let window else {
-      return
+    tabDefinitions = [
+      TabDefinition(identifier: "general", titleKey: "General", symbolName: "gearshape", viewController: generalTab),
+      TabDefinition(identifier: "appearance", titleKey: "Appearance", symbolName: "paintpalette", viewController: appearanceTab),
+      TabDefinition(identifier: "screenshot", titleKey: "Screenshot", symbolName: "camera", viewController: screenshotTab),
+      TabDefinition(identifier: "video", titleKey: "Video", symbolName: "record.circle", viewController: videoTab),
+      TabDefinition(identifier: "statistics", titleKey: "Statistics", symbolName: "chart.bar.xaxis", viewController: statisticsTab),
+      TabDefinition(identifier: "license", titleKey: "License", symbolName: "sparkles", viewController: licenseTab),
+      TabDefinition(identifier: "about", titleKey: "About", symbolName: "info.circle", viewController: aboutTab),
+    ]
+
+    for def in tabDefinitions {
+      let item = NSTabViewItem(viewController: def.viewController)
+      item.identifier = def.identifier
+      item.label = localizer.string(def.titleKey)
+      item.image = NSImage(systemSymbolName: def.symbolName, accessibilityDescription: item.label)
+      tabViewController.addTabViewItem(item)
     }
-    SettingsWindowFocus.register(window)
-  }
-}
 
-private extension NSWindow {
-  var containsSettingsWindowReader: Bool {
-    contentView?.containsSettingsWindowReader ?? false
+    tabViewController.selectedTabViewItemIndex = 0
+    updateTabLabels()
   }
-}
 
-private extension NSView {
-  var containsSettingsWindowReader: Bool {
-    if self is SettingsWindowReaderView {
-      return true
+  private func observeLanguageChanges() {
+    languageCancellable = localizer.$language
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        self?.updateTabLabels()
+      }
+  }
+
+  private func updateTabLabels() {
+    for (index, def) in tabDefinitions.enumerated() where tabViewController.tabViewItems.indices.contains(index) {
+      let title = localizer.string(def.titleKey)
+      let item = tabViewController.tabViewItems[index]
+      item.label = title
+      item.image = NSImage(systemSymbolName: def.symbolName, accessibilityDescription: title)
     }
-    return subviews.contains { $0.containsSettingsWindowReader }
+    if let selectedIndex = Optional(tabViewController.selectedTabViewItemIndex),
+       tabDefinitions.indices.contains(selectedIndex) {
+      window?.title = localizer.string(tabDefinitions[selectedIndex].titleKey)
+    }
+  }
+
+  private func presentReviewerModeSheet() {
+    guard let window else { return }
+    let sheet = ReviewerModeSheetController(storeManager: storeManager, localizer: localizer)
+    reviewerModeSheetController = sheet
+    sheet.presentSheet(for: window)
   }
 }

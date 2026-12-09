@@ -1,58 +1,92 @@
-import SwiftUI
+import AppKit
 
-struct StoreBadgeChip: View {
+@MainActor
+final class StoreBadgeChipView: NSView {
   enum Prominence {
     case free
     case lifetime
     case supporter
   }
 
-  let title: String
-  let prominence: Prominence
+  private let prominence: Prominence
+  private let label = NSTextField(labelWithString: "")
 
-  var body: some View {
-    Text(title)
-      .font(.caption.weight(.semibold))
-      .foregroundStyle(foregroundColor)
-      .padding(.horizontal, 10)
-      .padding(.vertical, 5)
-      .background(backgroundColor, in: Capsule())
-      .overlay(
-        Capsule()
-          .stroke(borderColor, lineWidth: 1)
-      )
+  init(title: String, prominence: Prominence) {
+    self.prominence = prominence
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+    wantsLayer = true
+    layer?.borderWidth = 1
+    layer?.masksToBounds = true
+
+    label.stringValue = title
+    label.font = .systemFont(ofSize: 11, weight: .semibold)
+    label.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(label)
+
+    NSLayoutConstraint.activate([
+      label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+      label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+      label.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+      label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+    ])
+
+    applyAppearance()
   }
 
-  private var foregroundColor: Color {
-    switch prominence {
-    case .free:
-      return .secondary
-    case .lifetime:
-      return .accentColor
-    case .supporter:
-      return .orange
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override func layout() {
+    super.layout()
+    layer?.cornerRadius = bounds.height * 0.5
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    applyAppearance()
+  }
+
+  private func applyAppearance() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      label.textColor = foregroundColor
+      layer?.backgroundColor = backgroundColor.cgColor
+      layer?.borderColor = borderColor.cgColor
     }
   }
 
-  private var backgroundColor: Color {
+  private var foregroundColor: NSColor {
     switch prominence {
     case .free:
-      return Color.secondary.opacity(0.1)
+      return .secondaryLabelColor
     case .lifetime:
-      return Color.accentColor.opacity(0.12)
+      return .controlAccentColor
     case .supporter:
-      return Color.orange.opacity(0.14)
+      return .systemOrange
     }
   }
 
-  private var borderColor: Color {
+  private var backgroundColor: NSColor {
     switch prominence {
     case .free:
-      return Color.secondary.opacity(0.14)
+      return NSColor.secondaryLabelColor.withAlphaComponent(0.1)
     case .lifetime:
-      return Color.accentColor.opacity(0.22)
+      return NSColor.controlAccentColor.withAlphaComponent(0.12)
     case .supporter:
-      return Color.orange.opacity(0.24)
+      return NSColor.systemOrange.withAlphaComponent(0.14)
+    }
+  }
+
+  private var borderColor: NSColor {
+    switch prominence {
+    case .free:
+      return NSColor.secondaryLabelColor.withAlphaComponent(0.14)
+    case .lifetime:
+      return NSColor.controlAccentColor.withAlphaComponent(0.22)
+    case .supporter:
+      return NSColor.systemOrange.withAlphaComponent(0.24)
     }
   }
 }
