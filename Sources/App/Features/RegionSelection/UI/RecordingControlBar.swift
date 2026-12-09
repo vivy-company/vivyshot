@@ -59,10 +59,7 @@ final class RecordingControlBarView: DraggableToolbarView {
       alignment: .center
     )
     timerLabel = label
-    NSLayoutConstraint.activate([
-      label.widthAnchor.constraint(greaterThanOrEqualToConstant: 58),
-      label.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
-    ])
+    label.widthAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
     row.addArrangedSubview(label)
 
     func helpText(_ text: String, for tool: RecordingTool) -> String {
