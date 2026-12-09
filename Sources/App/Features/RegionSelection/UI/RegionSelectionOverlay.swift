@@ -229,12 +229,22 @@ final class RegionSelectionView: NSView {
   }
 
   override var needsDisplay: Bool {
-    didSet {
-      if needsDisplay {
+    get { super.needsDisplay }
+    set {
+      super.needsDisplay = newValue
+      if newValue {
         updateFrozenBackdropVisibility()
         selectionChromeOverlayView.needsDisplay = true
+        selectionChromeOverlayView.layer?.setNeedsDisplay()
       }
     }
+  }
+
+  override func setNeedsDisplay(_ invalidRect: NSRect) {
+    super.setNeedsDisplay(invalidRect)
+    updateFrozenBackdropVisibility()
+    selectionChromeOverlayView.setNeedsDisplay(invalidRect)
+    selectionChromeOverlayView.layer?.setNeedsDisplay(invalidRect)
   }
 
   override func layout() {
@@ -535,6 +545,7 @@ final class SelectionChromeOverlayView: NSView {
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
     wantsLayer = true
+    layerContentsRedrawPolicy = .onSetNeedsDisplay
     layer?.backgroundColor = NSColor.clear.cgColor
     layer?.isOpaque = false
   }

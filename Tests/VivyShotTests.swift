@@ -1236,6 +1236,48 @@ final class AppTests: XCTestCase {
     XCTAssertEqual(try rgbPixel(in: redoneAll, x: 18, y: 6), try rgbPixel(in: afterBlur, x: 18, y: 6))
   }
 
+  @MainActor
+  func testRegionSelectionViewForwardsNeedsDisplayToSelectionChromeOverlay() throws {
+    let image = try XCTUnwrap(makePrivacyEffectTestImage(width: 24, height: 24))
+    let localizer = AppLocalizer.shared
+    let settings = AppSettings()
+    let storeManager = StoreManager(localizer: localizer, automaticallyStartsStoreKit: false)
+    let statisticsStore = StatisticsStore()
+    let window = NSWindow(
+      contentRect: CGRect(x: 0, y: 0, width: 400, height: 300),
+      styleMask: [.borderless],
+      backing: .buffered,
+      defer: false
+    )
+    window.isReleasedWhenClosed = false
+    let view = RegionSelectionView(
+      frame: CGRect(x: 0, y: 0, width: 400, height: 300),
+      frozenImage: image,
+      settings: settings,
+      storeManager: storeManager,
+      statisticsStore: statisticsStore,
+      toastPresenter: TransientToastPresenter()
+    )
+    window.contentView = view
+    view.layoutSubtreeIfNeeded()
+    view.displayIfNeeded()
+
+    view.selectionChromeOverlayView.needsDisplay = false
+    view.beginManualSelection(at: CGPoint(x: 20, y: 20))
+    XCTAssertTrue(
+      view.selectionChromeOverlayView.needsDisplay || (view.selectionChromeOverlayView.layer?.needsDisplay() ?? false)
+    )
+
+    view.displayIfNeeded()
+    view.selectionChromeOverlayView.needsDisplay = false
+    view.updateManualSelection(to: CGPoint(x: 160, y: 120))
+    XCTAssertTrue(
+      view.selectionChromeOverlayView.needsDisplay || (view.selectionChromeOverlayView.layer?.needsDisplay() ?? false)
+    )
+    window.contentView = nil
+    window.close()
+  }
+
   private func isDarkPixel(in image: CGImage, x: Int, y: Int) throws -> Bool {
     let pixel = try rgbPixel(in: image, x: x, y: y)
     return pixel.red < 64 && pixel.green < 64 && pixel.blue < 64
