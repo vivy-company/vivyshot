@@ -20,11 +20,17 @@ final class RegionSelectionView: NSView {
     case editing
   }
 
-  var frozenImage: CGImage?
+  var frozenImage: CGImage? {
+    didSet {
+      frozenBackdropView.image = frozenImage
+    }
+  }
 
   var mode: OverlayMode = .selecting {
     didSet {
       editingMaskView.isHidden = mode != .editing
+      invalidateWindowPickCache()
+      updateFrozenBackdropVisibility()
       needsDisplay = true
       window?.invalidateCursorRects(for: self)
       needsLayout = true
@@ -39,6 +45,8 @@ final class RegionSelectionView: NSView {
   var resizeStartRect: CGRect?
   var resizeHandles: [ResizeCorner: ResizeHandleView] = [:]
 
+  let frozenBackdropView = FrozenBackdropView()
+  let selectionChromeOverlayView = SelectionChromeOverlayView()
   let canvasView = AnnotationCanvasView()
   let editingMaskView = SelectionMaskOverlayView()
   let webcamPlacementView = CaptureOverlayPlacementView(kind: .webcam)
@@ -62,7 +70,10 @@ final class RegionSelectionView: NSView {
   var glassChromeReadyForBackdrop = false
   var floatingChromeState = RegionSelectionFloatingChromeState()
   var toolbarFrameAnimationPending = false
-  var recordingPointerPassthroughTimer: Timer?
+  var recordingPointerGlobalMonitor: Any?
+  var recordingPointerLocalMonitor: Any?
+  var cachedWindowPickEntries: [CachedWindowPickEntry]?
+  var cachedWindowPickTimestamp: CFTimeInterval = 0
   var stitchControlPanel: NSPanel?
   var selectedCaptureType: CaptureContentType
   var selectedCaptureMode: CaptureMode = .selection
@@ -135,18 +146,21 @@ final class RegionSelectionView: NSView {
     self.toastPresenter = toastPresenter
     selectedCaptureType = settings.defaultCaptureType
     super.init(frame: frameRect)
+    wantsLayer = true
+    frozenBackdropView.image = frozenImage
     configureEditorSubviews()
     configureCanvasCallbacks()
     refreshRecordingSourceOptions()
     observeSettingsChanges()
     applySettingsFromPreferences()
+    updateFrozenBackdropVisibility()
     updateSelectingHintVisibility(animated: false)
   }
 
   deinit {
     MainActor.assumeIsolated {
       glassChromeRevealTask?.cancel()
-      recordingPointerPassthroughTimer?.invalidate()
+      stopRecordingToolbarPassthrough()
       stitchState.captureTask?.cancel()
       settingsCancellables.forEach { $0.cancel() }
       settingsCancellables.removeAll()
@@ -214,11 +228,35 @@ final class RegionSelectionView: NSView {
     return nil
   }
 
+  override var needsDisplay: Bool {
+    didSet {
+      if needsDisplay {
+        updateFrozenBackdropVisibility()
+        selectionChromeOverlayView.needsDisplay = true
+      }
+    }
+  }
+
   override func layout() {
     super.layout()
+    frozenBackdropView.frame = bounds
+    selectionChromeOverlayView.frame = bounds
+    updateFrozenBackdropVisibility()
     layoutEditorChrome()
     layoutSelectingHint()
     layoutCaptureTypePanel()
+  }
+
+  func updateFrozenBackdropVisibility() {
+    let liveTargetPickActive = mode == .editing && (windowCapturePickPending || screenCapturePickPending)
+    let shouldHide =
+      frozenImage == nil ||
+      (recordingActive && mode == .editing) ||
+      (stitchState.passThroughOverlayActive && mode == .editing) ||
+      liveTargetPickActive
+    if frozenBackdropView.isHidden != shouldHide {
+      frozenBackdropView.isHidden = shouldHide
+    }
   }
 
   override func updateTrackingAreas() {
@@ -423,16 +461,7 @@ final class RegionSelectionView: NSView {
     super.keyDown(with: event)
   }
 
-  override func draw(_ dirtyRect: NSRect) {
-    super.draw(dirtyRect)
-
-    guard let context = NSGraphicsContext.current?.cgContext else {
-      return
-    }
-    defer {
-      scheduleGlassBackdropRefreshIfNeeded()
-    }
-
+  func drawSelectionChrome(in context: CGContext) {
     if recordingActive, mode == .editing {
       drawRecordingFocusOverlay(in: context)
       return
@@ -441,13 +470,6 @@ final class RegionSelectionView: NSView {
     if stitchState.passThroughOverlayActive, mode == .editing {
       drawStitchPassThroughFocus(in: context)
       return
-    }
-
-    let liveTargetPickActive = mode == .editing && (windowCapturePickPending || screenCapturePickPending)
-
-    if !liveTargetPickActive, let frozenImage {
-      context.interpolationQuality = .high
-      context.draw(frozenImage, in: bounds)
     }
 
     switch mode {
@@ -461,5 +483,77 @@ final class RegionSelectionView: NSView {
       }
     }
   }
+}
 
+/// GPU-composited frozen screenshot backdrop that avoids CPU full-screen blits during drag/hover.
+@MainActor
+final class FrozenBackdropView: NSView {
+  var image: CGImage? {
+    didSet {
+      layer?.contents = image
+    }
+  }
+
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    wantsLayer = true
+    layerContentsRedrawPolicy = .never
+    layer?.contentsGravity = .resize
+    layer?.magnificationFilter = .linear
+    layer?.minificationFilter = .linear
+    layer?.isOpaque = true
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    nil
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    // Only draw into offscreen snapshot contexts (e.g., cacheDisplay for transitions);
+    // on-screen rendering uses GPU `layer.contents` directly with zero CPU blits.
+    guard !NSGraphicsContext.currentContextDrawingToScreen(),
+          let image,
+          let context = NSGraphicsContext.current?.cgContext
+    else {
+      return
+    }
+    context.interpolationQuality = .high
+    context.draw(image, in: bounds)
+  }
+}
+
+/// Lightweight transparent overlay layer for selection dimming, borders, and focus chrome.
+@MainActor
+final class SelectionChromeOverlayView: NSView {
+  weak var owner: RegionSelectionView?
+
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    wantsLayer = true
+    layer?.backgroundColor = NSColor.clear.cgColor
+    layer?.isOpaque = false
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override var isOpaque: Bool { false }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    nil
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard let context = NSGraphicsContext.current?.cgContext else {
+      return
+    }
+    owner?.drawSelectionChrome(in: context)
+  }
 }

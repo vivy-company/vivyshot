@@ -108,33 +108,51 @@ extension RegionSelectionView {
   }
 
   func startRecordingToolbarPassthrough() {
-    recordingPointerPassthroughTimer?.invalidate()
-    let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+    stopRecordingToolbarPassthrough()
+    let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+    recordingPointerGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.updateRecordingToolbarPassthrough()
       }
     }
-    RunLoop.main.add(timer, forMode: .common)
-    recordingPointerPassthroughTimer = timer
+    recordingPointerLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+      MainActor.assumeIsolated {
+        self?.updateRecordingToolbarPassthrough()
+      }
+      return event
+    }
     (window as? RegionSelectionWindow)?.passthroughActivationApp?.activate(options: [])
     updateRecordingToolbarPassthrough()
   }
 
   func stopRecordingToolbarPassthrough() {
-    recordingPointerPassthroughTimer?.invalidate()
-    recordingPointerPassthroughTimer = nil
-    window?.ignoresMouseEvents = false
+    if let monitor = recordingPointerGlobalMonitor {
+      NSEvent.removeMonitor(monitor)
+      recordingPointerGlobalMonitor = nil
+    }
+    if let monitor = recordingPointerLocalMonitor {
+      NSEvent.removeMonitor(monitor)
+      recordingPointerLocalMonitor = nil
+    }
+    if window?.ignoresMouseEvents == true {
+      window?.ignoresMouseEvents = false
+    }
   }
 
   func updateRecordingToolbarPassthrough() {
     guard recordingActive, mode == .editing, let window else {
-      window?.ignoresMouseEvents = false
+      if window?.ignoresMouseEvents == true {
+        window?.ignoresMouseEvents = false
+      }
       return
     }
 
     let pointInWindow = window.convertPoint(fromScreen: NSEvent.mouseLocation)
     let point = convert(pointInWindow, from: nil)
     let acceptsToolbarEvents = !toolbarHost.isHidden && toolbarHost.frame.insetBy(dx: -6, dy: -6).contains(point)
-    window.ignoresMouseEvents = !acceptsToolbarEvents
+    let shouldIgnore = !acceptsToolbarEvents
+    if window.ignoresMouseEvents != shouldIgnore {
+      window.ignoresMouseEvents = shouldIgnore
+    }
   }
 }

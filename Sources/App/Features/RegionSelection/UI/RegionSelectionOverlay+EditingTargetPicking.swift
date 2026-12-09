@@ -1,16 +1,32 @@
 import AppKit
 import ApplicationServices
+import QuartzCore
+
+struct CachedWindowPickEntry {
+  let screenBounds: CGRect
+  let windowID: CGWindowID
+  let layer: Int
+  let order: Int
+  let isFrontmostOwner: Bool
+}
 
 @MainActor
 extension RegionSelectionView {
-  func captureTargetForWindowPick(at localPoint: CGPoint) -> WindowCaptureTarget? {
-    guard let hostWindow = window else {
-      return nil
+  private static let liveWindowPickCacheTTL: CFTimeInterval = 0.25
+
+  func invalidateWindowPickCache() {
+    cachedWindowPickEntries = nil
+    cachedWindowPickTimestamp = 0
+  }
+
+  private func windowPickEntriesForCurrentMode() -> [CachedWindowPickEntry] {
+    let now = CACurrentMediaTime()
+    if let cached = cachedWindowPickEntries {
+      // During `.selecting`, the screen is frozen so window bounds cannot change.
+      if mode == .selecting || (now - cachedWindowPickTimestamp) < Self.liveWindowPickCacheTTL {
+        return cached
+      }
     }
-    let screenPoint = CGPoint(
-      x: hostWindow.frame.minX + localPoint.x,
-      y: hostWindow.frame.minY + localPoint.y
-    )
 
     let selfPID = ProcessInfo.processInfo.processIdentifier
     guard let windowInfo = CGWindowListCopyWindowInfo(
@@ -18,20 +34,12 @@ extension RegionSelectionView {
       kCGNullWindowID
     ) as? [[String: Any]]
     else {
-      return nil
-    }
-
-    struct WindowPickCandidate {
-      let rect: CGRect
-      let windowID: CGWindowID
-      let layer: Int
-      let order: Int
-      let area: CGFloat
-      let isFrontmostOwner: Bool
+      return []
     }
 
     let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-    var candidates: [WindowPickCandidate] = []
+    var entries: [CachedWindowPickEntry] = []
+    entries.reserveCapacity(windowInfo.count)
 
     for (order, info) in windowInfo.enumerated() {
       guard let ownerPIDNumber = info[kCGWindowOwnerPID as String] as? NSNumber else {
@@ -42,7 +50,7 @@ extension RegionSelectionView {
       }
       let ownerPID = ownerPIDNumber.int32Value
       let windowID = CGWindowID(windowIDNumber.uint32Value)
-      if ownerPIDNumber.int32Value == selfPID {
+      if ownerPID == selfPID {
         continue
       }
 
@@ -74,24 +82,60 @@ extension RegionSelectionView {
       }
 
       let screenBounds = DisplayCoordinateConversion.cgDisplayRectToCocoaRect(cgBounds)
-      guard screenBounds.contains(screenPoint) else {
-        continue
-      }
-
-      let rect = screenBounds
-        .offsetBy(dx: -hostWindow.frame.minX, dy: -hostWindow.frame.minY)
-        .integral
-      let area = max(1, rect.width * rect.height)
       let isFrontmostOwner = frontmostPID.map { Int32($0) == ownerPID } ?? false
 
-      candidates.append(
-        WindowPickCandidate(
-          rect: rect,
+      entries.append(
+        CachedWindowPickEntry(
+          screenBounds: screenBounds,
           windowID: windowID,
           layer: layer,
           order: order,
-          area: area,
           isFrontmostOwner: isFrontmostOwner
+        )
+      )
+    }
+
+    cachedWindowPickEntries = entries
+    cachedWindowPickTimestamp = now
+    return entries
+  }
+
+  func captureTargetForWindowPick(at localPoint: CGPoint) -> WindowCaptureTarget? {
+    guard let hostWindow = window else {
+      return nil
+    }
+    let screenPoint = CGPoint(
+      x: hostWindow.frame.minX + localPoint.x,
+      y: hostWindow.frame.minY + localPoint.y
+    )
+
+    let entries = windowPickEntriesForCurrentMode()
+    struct WindowPickCandidate {
+      let rect: CGRect
+      let windowID: CGWindowID
+      let layer: Int
+      let order: Int
+      let area: CGFloat
+      let isFrontmostOwner: Bool
+    }
+
+    var candidates: [WindowPickCandidate] = []
+    for entry in entries {
+      guard entry.screenBounds.contains(screenPoint) else {
+        continue
+      }
+      let rect = entry.screenBounds
+        .offsetBy(dx: -hostWindow.frame.minX, dy: -hostWindow.frame.minY)
+        .integral
+      let area = max(1, rect.width * rect.height)
+      candidates.append(
+        WindowPickCandidate(
+          rect: rect,
+          windowID: entry.windowID,
+          layer: entry.layer,
+          order: entry.order,
+          area: area,
+          isFrontmostOwner: entry.isFrontmostOwner
         )
       )
     }

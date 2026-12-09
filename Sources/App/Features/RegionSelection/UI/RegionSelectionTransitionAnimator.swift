@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import Darwin
 import QuartzCore
 
 @MainActor
@@ -82,6 +83,9 @@ final class RegionSelectionTransitionAnimator {
     window.contentView = nil
     window.orderOut(nil)
     window.close()
+    DispatchQueue.main.async {
+      _ = malloc_zone_pressure_relief(nil, 0)
+    }
   }
 
   func transitionDuration(entering: Bool, style: CaptureTransitionStyle) -> TimeInterval {

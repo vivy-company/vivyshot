@@ -133,47 +133,89 @@ final class AnnotationSession {
   private func append(_ command: AnnotationCommand) -> CGImage? {
     commands.append(command)
     undone.removeAll()
-    return render()
+    return renderIncremental(command: command, onto: renderedImage)
+  }
+
+  private func renderIncremental(command: AnnotationCommand, onto sourceImage: CGImage) -> CGImage? {
+    autoreleasepool {
+      guard let context = makeContext(drawing: sourceImage) else {
+        return nil
+      }
+      guard apply(command, in: context, snapshotSource: sourceImage) else {
+        return nil
+      }
+      guard let image = context.makeImage() else {
+        return nil
+      }
+      renderedImage = image
+      return image
+    }
   }
 
   private func render() -> CGImage? {
-    guard var context = makeContext(drawing: baseImage) else {
-      return nil
+    if commands.isEmpty {
+      renderedImage = baseImage
+      return baseImage
     }
 
-    for command in commands {
-      switch command {
-      case .pixelate(let rect):
-        guard
-          let image = context.makeImage(),
-          let pixelated = ImageRegionEffect.pixelate(image, rect: rect)
-        else {
-          return nil
-        }
-        guard let nextContext = makeContext(drawing: pixelated) else {
-          return nil
-        }
-        context = nextContext
-      case .blur(let rect):
-        guard
-          let image = context.makeImage(),
-          let blurred = ImageRegionEffect.blur(image, rect: rect)
-        else {
-          return nil
-        }
-        guard let nextContext = makeContext(drawing: blurred) else {
-          return nil
-        }
-        context = nextContext
-      default:
-        command.draw(in: context)
+    return autoreleasepool {
+      guard let context = makeContext(drawing: baseImage) else {
+        return nil
       }
+
+      for command in commands {
+        guard apply(command, in: context, snapshotSource: nil) else {
+          return nil
+        }
+      }
+      guard let image = context.makeImage() else {
+        return nil
+      }
+      renderedImage = image
+      return image
     }
-    guard let image = context.makeImage() else {
-      return nil
+  }
+
+  private func apply(
+    _ command: AnnotationCommand,
+    in context: CGContext,
+    snapshotSource: CGImage?
+  ) -> Bool {
+    switch command {
+    case .pixelate(let rect):
+      return autoreleasepool {
+        guard let source = snapshotSource ?? context.makeImage(),
+              let patch = ImageRegionEffect.pixelatePatch(source, rect: rect)
+        else {
+          return false
+        }
+        drawTopLeftPatch(patch, in: context)
+        return true
+      }
+    case .blur(let rect):
+      return autoreleasepool {
+        guard let source = snapshotSource ?? context.makeImage(),
+              let patch = ImageRegionEffect.blurPatch(source, rect: rect)
+        else {
+          return false
+        }
+        drawTopLeftPatch(patch, in: context)
+        return true
+      }
+    default:
+      command.draw(in: context)
+      return true
     }
-    renderedImage = image
-    return image
+  }
+
+  private func drawTopLeftPatch(_ patch: ImageRegionEffect.FilteredPatch, in context: CGContext) {
+    // `context` is flipped to top-left origin; unflip locally so `CGContext.draw(_:in:)` draws upright.
+    let rect = patch.topLeftImageRect
+    context.saveGState()
+    context.translateBy(x: rect.minX, y: rect.maxY)
+    context.scaleBy(x: 1, y: -1)
+    context.draw(patch.image, in: CGRect(origin: .zero, size: rect.size))
+    context.restoreGState()
   }
 
   private func makeContext(drawing image: CGImage) -> CGContext? {

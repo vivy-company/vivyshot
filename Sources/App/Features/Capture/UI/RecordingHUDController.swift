@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import AVKit
 import CoreMedia
 import UniformTypeIdentifiers
 

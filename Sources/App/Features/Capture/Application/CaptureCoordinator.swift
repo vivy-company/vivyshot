@@ -1,20 +1,97 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
-import AVKit
 import Carbon
 import CoreGraphics
 import CoreMedia
+import Darwin
 import ImageIO
 import QuartzCore
 import UniformTypeIdentifiers
 
-private func releaseDetachedPixelBuffer(
-  _: UnsafeMutableRawPointer?,
+private func releaseMappedPixelBuffer(
+  _ info: UnsafeMutableRawPointer?,
   _ data: UnsafeRawPointer,
   _: Int
 ) {
-  free(UnsafeMutableRawPointer(mutating: data))
+  let mappedSize = Int(bitPattern: info)
+  guard mappedSize > 0 else {
+    return
+  }
+  munmap(UnsafeMutableRawPointer(mutating: data), mappedSize)
+}
+
+/// Build an mmap-backed BGRA copy off the main thread so ScreenCaptureKit's IOSurface is released
+/// immediately and all pixel pages are returned to the OS via `munmap` as soon as the CGImage frees.
+private func makeMappedDetachedImageCopy(_ image: CGImage) -> CGImage? {
+  let width = image.width
+  let height = image.height
+  guard width > 0, height > 0 else {
+    return nil
+  }
+
+  let stride = width * 4
+  let byteCount = stride * height
+  let pageSize = max(4096, Int(getpagesize()))
+  let mappedSize = ((byteCount + pageSize - 1) / pageSize) * pageSize
+  guard let mapped = mmap(
+    nil,
+    mappedSize,
+    PROT_READ | PROT_WRITE,
+    MAP_PRIVATE | MAP_ANONYMOUS,
+    -1,
+    0
+  ), mapped != MAP_FAILED else {
+    return nil
+  }
+
+  let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+  let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+
+  let didDraw: Bool = {
+    guard let context = CGContext(
+      data: mapped,
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bytesPerRow: stride,
+      space: colorSpace,
+      bitmapInfo: bitmapInfo
+    ) else {
+      return false
+    }
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    return true
+  }()
+
+  guard didDraw else {
+    munmap(mapped, mappedSize)
+    return nil
+  }
+
+  guard let provider = CGDataProvider(
+    dataInfo: UnsafeMutableRawPointer(bitPattern: mappedSize),
+    data: mapped,
+    size: byteCount,
+    releaseData: releaseMappedPixelBuffer
+  ) else {
+    munmap(mapped, mappedSize)
+    return nil
+  }
+
+  return CGImage(
+    width: width,
+    height: height,
+    bitsPerComponent: 8,
+    bitsPerPixel: 32,
+    bytesPerRow: stride,
+    space: colorSpace,
+    bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+    provider: provider,
+    decode: nil,
+    shouldInterpolate: false,
+    intent: .defaultIntent
+  )
 }
 
 /// App-facing coordinator for screenshot capture, region selection, and recording startup.
@@ -85,7 +162,9 @@ final class CaptureCoordinator: CaptureCoordinating, RecordingStateObserving {
 
       do {
         let capturedImage = try await self.captureFrozenImage(in: screenFrame)
-        let frozenImage = self.detachedImageCopy(capturedImage) ?? capturedImage
+        let frozenImage = await Task.detached(priority: .userInitiated) {
+          makeMappedDetachedImageCopy(capturedImage)
+        }.value ?? capturedImage
         self.selectionOverlay.beginSelection(onScreenFrame: screenFrame, frozenImage: frozenImage) { [weak self] result in
           guard let self else {
             return
@@ -150,69 +229,6 @@ final class CaptureCoordinator: CaptureCoordinating, RecordingStateObserving {
       NSLog("[VivyShot] Native window screenshot failed, falling back to rectangle capture: \(error.localizedDescription)")
       return (nil, result.selectionRectInScreen, false)
     }
-  }
-
-  // Build a plain BGRA-backed copy so we can drop ScreenCaptureKit surface-backed storage promptly.
-  private func detachedImageCopy(_ image: CGImage) -> CGImage? {
-    let width = image.width
-    let height = image.height
-    guard width > 0, height > 0 else {
-      return nil
-    }
-
-    let stride = width * 4
-    let byteCount = stride * height
-    guard let pixelBuffer = malloc(byteCount) else {
-      return nil
-    }
-
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
-    let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-
-    let didDraw: Bool = {
-      guard let context = CGContext(
-        data: pixelBuffer,
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: stride,
-        space: colorSpace,
-        bitmapInfo: bitmapInfo
-      ) else {
-        return false
-      }
-      context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-      return true
-    }()
-
-    guard didDraw else {
-      free(pixelBuffer)
-      return nil
-    }
-
-    guard let provider = CGDataProvider(
-      dataInfo: nil,
-      data: pixelBuffer,
-      size: byteCount,
-      releaseData: releaseDetachedPixelBuffer
-    ) else {
-      free(pixelBuffer)
-      return nil
-    }
-
-    return CGImage(
-      width: width,
-      height: height,
-      bitsPerComponent: 8,
-      bitsPerPixel: 32,
-      bytesPerRow: stride,
-      space: colorSpace,
-      bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
-      provider: provider,
-      decode: nil,
-      shouldInterpolate: false,
-      intent: .defaultIntent
-    )
   }
 
   private func ensureScreenCapturePermission() -> Bool {

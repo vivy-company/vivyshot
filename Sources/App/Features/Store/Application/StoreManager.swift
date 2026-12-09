@@ -62,7 +62,6 @@ final class StoreManager: ObservableObject {
     storeKitTasksStarted = true
     updateListenerTask = listenForTransactions()
     Task {
-      await loadProducts()
       await refreshEntitlements()
     }
   }
@@ -75,9 +74,12 @@ final class StoreManager: ObservableObject {
   func loadProducts() async {
     do {
       let loadedProducts = try await Product.products(for: StoreProducts.allProductIDs)
-      products = loadedProducts.sorted { lhs, rhs in
+      let sorted = loadedProducts.sorted { lhs, rhs in
         StoreProducts.allProductIDs.firstIndex(of: lhs.id) ?? .max <
           StoreProducts.allProductIDs.firstIndex(of: rhs.id) ?? .max
+      }
+      if products.map(\.id) != sorted.map(\.id) || products.map(\.displayPrice) != sorted.map(\.displayPrice) {
+        products = sorted
       }
       logger.info("Loaded \(self.products.count) store products")
     } catch {
@@ -154,7 +156,9 @@ final class StoreManager: ObservableObject {
   func refreshEntitlements() async {
     refreshReviewModeState()
     if isReviewModeEnabled {
-      entitlement = .reviewer
+      if entitlement != .reviewer {
+        entitlement = .reviewer
+      }
       logger.info("Entitlements refreshed: reviewMode=true")
       return
     }
@@ -170,7 +174,9 @@ final class StoreManager: ObservableObject {
     }
 
     let resolvedEntitlement = StoreEntitlement.resolve(productIDs: activeProductIDs)
-    entitlement = resolvedEntitlement
+    if entitlement != resolvedEntitlement {
+      entitlement = resolvedEntitlement
+    }
     logger.info(
       "Entitlements refreshed: paid=\(resolvedEntitlement.hasPaidAccess), lifetime=\(resolvedEntitlement.hasLifetimeUnlock), supporter=\(resolvedEntitlement.hasSupporterBadge)"
     )

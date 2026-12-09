@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import AVKit
 import CoreMedia
 
 @MainActor
@@ -93,7 +92,7 @@ final class PostRecordingWebcamOverlayPreviewView: NSView {
 
 @MainActor
 final class PostRecordingPlayerPreviewView: NSView {
-  private let playerView = AVPlayerView()
+  private let playerLayer = AVPlayerLayer()
   private var player: AVPlayer?
   private var timeObserver: Any?
   private var currentURL: URL?
@@ -103,19 +102,9 @@ final class PostRecordingPlayerPreviewView: NSView {
     self.playbackState = playbackState
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
-
-    playerView.controlsStyle = .none
-    playerView.videoGravity = .resizeAspect
-    playerView.showsFullScreenToggleButton = false
-    playerView.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(playerView)
-
-    NSLayoutConstraint.activate([
-      playerView.leadingAnchor.constraint(equalTo: leadingAnchor),
-      playerView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      playerView.topAnchor.constraint(equalTo: topAnchor),
-      playerView.bottomAnchor.constraint(equalTo: bottomAnchor),
-    ])
+    wantsLayer = true
+    playerLayer.videoGravity = .resizeAspect
+    layer?.addSublayer(playerLayer)
 
     configure(url: url, isMuted: isMuted)
   }
@@ -135,6 +124,14 @@ final class PostRecordingPlayerPreviewView: NSView {
     }
   }
 
+  override func layout() {
+    super.layout()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    playerLayer.frame = bounds
+    CATransaction.commit()
+  }
+
   func updateMuted(_ isMuted: Bool) {
     player?.isMuted = isMuted
   }
@@ -143,7 +140,7 @@ final class PostRecordingPlayerPreviewView: NSView {
     player?.pause()
     playbackState?.detach(player: player)
     removeTimeObserver()
-    playerView.player = nil
+    playerLayer.player = nil
     player = nil
     currentURL = nil
   }
@@ -157,7 +154,7 @@ final class PostRecordingPlayerPreviewView: NSView {
     let newPlayer = AVPlayer(url: url)
     newPlayer.actionAtItemEnd = .pause
     newPlayer.isMuted = isMuted
-    playerView.player = newPlayer
+    playerLayer.player = newPlayer
     player = newPlayer
     currentURL = url
     playbackState?.attach(player: newPlayer)

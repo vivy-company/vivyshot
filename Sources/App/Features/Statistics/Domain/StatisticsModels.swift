@@ -1,7 +1,7 @@
 import Foundation
 
 /// Complete data set required by the statistics dashboard.
-struct StatisticsDashboard: Sendable {
+struct StatisticsDashboard: Equatable, Sendable {
   let summary: StatsSummary
   let dailyBuckets: [StatsDailyBucket]
   let firstScreenshotAt: Date?

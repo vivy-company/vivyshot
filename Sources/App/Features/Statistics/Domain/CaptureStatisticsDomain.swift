@@ -31,7 +31,7 @@ struct StatsEvent: Sendable {
 }
 
 /// Aggregate statistics shown in the dashboard and menu surfaces.
-struct StatsSummary: Sendable {
+struct StatsSummary: Equatable, Sendable {
   let totalScreenshotsCaptured: Int64
   let totalRecordingsCompleted: Int64
   let totalRecordedDurationMS: Int64
@@ -49,7 +49,7 @@ struct StatsSummary: Sendable {
 }
 
 /// Per-day statistics bucket used by charts and streak calculations.
-struct StatsDailyBucket: Sendable {
+struct StatsDailyBucket: Equatable, Sendable {
   let day: StatsDayKey
   let screenshotCount: Int
   let recordingCount: Int

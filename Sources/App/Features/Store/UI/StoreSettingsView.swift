@@ -9,6 +9,8 @@ final class StoreSettingsViewController: NSViewController {
   private let presentPaywall: () -> Void
   private let contentStack = NSStackView()
   private var cancellables: Set<AnyCancellable> = []
+  private var isTabVisible = false
+  private var needsRebuildWhenVisible = false
 
   init(
     storeManager: StoreManager,
@@ -52,6 +54,20 @@ final class StoreSettingsViewController: NSViewController {
     observeChanges()
   }
 
+  override func viewWillAppear() {
+    super.viewWillAppear()
+    isTabVisible = true
+    if needsRebuildWhenVisible {
+      needsRebuildWhenVisible = false
+      rebuildContent()
+    }
+  }
+
+  override func viewWillDisappear() {
+    super.viewWillDisappear()
+    isTabVisible = false
+  }
+
   override func viewDidAppear() {
     super.viewDidAppear()
     Task { [weak self] in
@@ -65,16 +81,24 @@ final class StoreSettingsViewController: NSViewController {
     storeManager.objectWillChange
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
-        self?.rebuildContent()
+        self?.requestRebuild()
       }
       .store(in: &cancellables)
 
     localizer.$language
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
-        self?.rebuildContent()
+        self?.requestRebuild()
       }
       .store(in: &cancellables)
+  }
+
+  private func requestRebuild() {
+    guard isTabVisible else {
+      needsRebuildWhenVisible = true
+      return
+    }
+    rebuildContent()
   }
 
   private func rebuildContent() {

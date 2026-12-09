@@ -1,5 +1,4 @@
 import AppKit
-import AVKit
 import UniformTypeIdentifiers
 
 private enum PostRecordingReviewShortcut {

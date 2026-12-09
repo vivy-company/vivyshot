@@ -3,6 +3,15 @@ import AppKit
 @MainActor
 extension RegionSelectionView {
   func configureEditorSubviews() {
+    frozenBackdropView.translatesAutoresizingMaskIntoConstraints = true
+    frozenBackdropView.frame = bounds
+    addSubview(frozenBackdropView)
+
+    selectionChromeOverlayView.translatesAutoresizingMaskIntoConstraints = true
+    selectionChromeOverlayView.frame = bounds
+    selectionChromeOverlayView.owner = self
+    addSubview(selectionChromeOverlayView)
+
     canvasView.translatesAutoresizingMaskIntoConstraints = true
     canvasView.isHidden = true
     canvasView.accentColor = annotationColor

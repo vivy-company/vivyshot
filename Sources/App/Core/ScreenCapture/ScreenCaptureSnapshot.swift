@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ScreenCaptureKit
@@ -12,8 +13,12 @@ enum ScreenCaptureSnapshot {
       )
     }
 
+    let captureRect = DisplayCoordinateConversion.cocoaRectToCGDisplayRect(rect)
+    if let image = try? await captureDisplayImageUsingContentFilter(cocoaRect: rect, cgCaptureRect: captureRect) {
+      return image
+    }
+
     return try await withCheckedThrowingContinuation { continuation in
-      let captureRect = DisplayCoordinateConversion.cocoaRectToCGDisplayRect(rect)
       SCScreenshotManager.captureImage(in: captureRect) { image, error in
         if let error {
           continuation.resume(throwing: error)
@@ -34,6 +39,48 @@ enum ScreenCaptureSnapshot {
         continuation.resume(returning: image)
       }
     }
+  }
+
+  @available(macOS 15.2, *)
+  private static func captureDisplayImageUsingContentFilter(
+    cocoaRect: CGRect,
+    cgCaptureRect: CGRect
+  ) async throws -> CGImage? {
+    let targetDisplay: (displayID: CGDirectDisplayID, scale: CGFloat)? = await MainActor.run {
+      let center = CGPoint(x: cocoaRect.midX, y: cocoaRect.midY)
+      guard let screen = DisplayCoordinateConversion.activeScreen(containing: center),
+            let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+      else {
+        return nil
+      }
+      return (CGDirectDisplayID(number.uint32Value), max(1.0, screen.backingScaleFactor))
+    }
+    guard let targetDisplay else {
+      return nil
+    }
+
+    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    guard let display = content.displays.first(where: { $0.displayID == targetDisplay.displayID }) else {
+      return nil
+    }
+
+    let sourceRect = cgCaptureRect
+      .intersection(display.frame)
+      .offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+      .integral
+    guard !sourceRect.isNull, sourceRect.width >= 2, sourceRect.height >= 2 else {
+      return nil
+    }
+
+    let filter = SCContentFilter(display: display, excludingWindows: [])
+    let configuration = SCStreamConfiguration()
+    configuration.sourceRect = sourceRect
+    configuration.width = max(2, Int((sourceRect.width * targetDisplay.scale).rounded()))
+    configuration.height = max(2, Int((sourceRect.height * targetDisplay.scale).rounded()))
+    configuration.showsCursor = false
+    configuration.pixelFormat = kCVPixelFormatType_32BGRA
+
+    return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
   }
 
   static func captureWindowImage(windowID: CGWindowID, includesShadow: Bool) async throws -> CGImage {

@@ -72,21 +72,32 @@ final class StatisticsViewController: NSViewController {
     ])
 
     renderContent()
+  }
+
+  override func viewWillAppear() {
+    super.viewWillAppear()
     observeUpdates()
     startListeningToStatisticsChanges()
   }
 
-  override func viewDidAppear() {
-    super.viewDidAppear()
-    refreshData()
+  override func viewWillDisappear() {
+    super.viewWillDisappear()
+    stopObserving()
   }
 
   func refreshData() {
+    guard isViewLoaded, view.window != nil else { return }
     Task { [weak self] in
       guard let self else { return }
       await self.storeManager.refreshEntitlements()
       await self.viewModel.refresh(statisticsStore: self.statisticsStore)
     }
+  }
+
+  private func stopObserving() {
+    changeStreamTask?.cancel()
+    changeStreamTask = nil
+    cancellables.removeAll()
   }
 
   private func startListeningToStatisticsChanges() {
@@ -104,6 +115,7 @@ final class StatisticsViewController: NSViewController {
   }
 
   private func observeUpdates() {
+    cancellables.removeAll()
     viewModel.objectWillChange
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in

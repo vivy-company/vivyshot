@@ -9,6 +9,9 @@ class SettingsFormTabViewController: NSViewController {
   let contentStack = NSStackView()
   var cancellables: Set<AnyCancellable> = []
   private var suppressRebuildDepth = 0
+  private var isTabVisible = false
+  private var needsRebuildWhenVisible = false
+  private var rebuildScheduled = false
 
   init(settings: AppSettings, localizer: AppLocalizer) {
     self.settings = settings
@@ -47,21 +50,55 @@ class SettingsFormTabViewController: NSViewController {
     observeCommonChanges()
   }
 
+  override func viewWillAppear() {
+    super.viewWillAppear()
+    isTabVisible = true
+    if needsRebuildWhenVisible {
+      needsRebuildWhenVisible = false
+      rebuildSections()
+    }
+  }
+
+  override func viewWillDisappear() {
+    super.viewWillDisappear()
+    isTabVisible = false
+  }
+
   func observeCommonChanges() {
     settings.objectWillChange
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
         guard let self, self.suppressRebuildDepth == 0 else { return }
-        self.rebuildSections()
+        self.requestRebuild()
       }
       .store(in: &cancellables)
 
     localizer.$language
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
-        self?.rebuildSections()
+        self?.requestRebuild()
       }
       .store(in: &cancellables)
+  }
+
+  private func requestRebuild() {
+    guard isTabVisible else {
+      needsRebuildWhenVisible = true
+      return
+    }
+    guard !rebuildScheduled else {
+      return
+    }
+    rebuildScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.rebuildScheduled = false
+      guard self.isTabVisible else {
+        self.needsRebuildWhenVisible = true
+        return
+      }
+      self.rebuildSections()
+    }
   }
 
   func performInPlaceMutation(_ mutation: () -> Void) {

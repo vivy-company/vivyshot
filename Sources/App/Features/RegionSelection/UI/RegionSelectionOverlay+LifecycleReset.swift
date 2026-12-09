@@ -7,6 +7,8 @@ extension RegionSelectionView {
     canvasView.finishInlineTextEditing(commit: true)
     canvasView.image = nil
     frozenImage = nil
+    frozenBackdropView.image = nil
+    invalidateWindowPickCache()
     canvasView.isHidden = false
     editingMaskView.isHidden = true
     editingMaskView.selectionRect = .zero

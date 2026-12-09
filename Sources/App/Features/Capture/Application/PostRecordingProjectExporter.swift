@@ -1,7 +1,6 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
-import AVKit
 import CoreGraphics
 import CoreMedia
 import ImageIO
@@ -9,6 +8,10 @@ import QuartzCore
 import ScreenCaptureKit
 import UniformTypeIdentifiers
 import VideoToolbox
+
+private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+  let value: Value
+}
 
 @MainActor
 enum PostRecordingProjectExporter {
@@ -75,62 +78,97 @@ enum PostRecordingProjectExporter {
     )
 
     let renderSize = gifRenderSize(videoSize: try await resolvedVideoSize(project: project), maxDimension: plan.maxDimension)
-    let screenGenerator = makeImageGenerator(url: project.inputURL)
-    let webcamGenerator = project.overlaysBurnedIn ? nil : project.webcamURL.map(makeImageGenerator(url:))
-    let destinationProperties: [CFString: Any] = [
-      kCGImagePropertyGIFDictionary: [
-        kCGImagePropertyGIFLoopCount: 0
-      ]
-    ]
-    let frameProperties: [CFString: Any] = [
-      kCGImagePropertyGIFDictionary: [
-        kCGImagePropertyGIFDelayTime: Double(plan.frameDelayMS) / 1000.0
-      ]
-    ]
-    guard let destination = CGImageDestinationCreateWithURL(
-      outputURL as CFURL,
-      UTType.gif.identifier as CFString,
-      plan.frameCount,
-      nil
-    ) else {
-      throw exportError("Unable to create GIF writer.")
-    }
-    CGImageDestinationSetProperties(destination, destinationProperties as CFDictionary)
+    let trimRange = CMTimeRange(
+      start: CMTime(seconds: Double(exportState.trimStartMS) / 1000.0, preferredTimescale: 600),
+      duration: CMTime(seconds: max(0.1, durationSeconds + 0.25), preferredTimescale: 600)
+    )
+    let webcamRange = CMTimeRange(
+      start: CMTime(seconds: max(0, Double(exportState.trimStartMS) / 1000.0 + project.webcamTimeOffsetSeconds), preferredTimescale: 600),
+      duration: CMTime(seconds: max(0.1, durationSeconds + 0.25), preferredTimescale: 600)
+    )
+    let projectBox = UncheckedSendableBox(value: project)
 
-    for index in 0..<plan.frameCount {
-      guard let timeMS = ExportPlanner.gifFrameTimeMS(plan: plan, index: index) else {
-        throw exportError("Unable to resolve GIF frame timing.")
+    try await Task.detached(priority: .userInitiated) {
+      let project = projectBox.value
+      let screenReader = await SequentialVideoFrameReader.open(url: project.inputURL, timeRange: trimRange)
+      let webcamReader: SequentialVideoFrameReader?
+      if !project.overlaysBurnedIn, let webcamURL = project.webcamURL {
+        webcamReader = await SequentialVideoFrameReader.open(url: webcamURL, timeRange: webcamRange)
+      } else {
+        webcamReader = nil
       }
-      let seconds = Double(timeMS) / 1000.0
-      let frame = try await PostRecordingCompositor.makeFrameImage(
-        time: CMTime(seconds: seconds, preferredTimescale: 600),
-        seconds: seconds,
-        renderSize: renderSize,
-        screenGenerator: screenGenerator,
-        webcamGenerator: webcamGenerator,
-        project: project
-      )
-      CGImageDestinationAddImage(destination, frame, frameProperties as CFDictionary)
-      PostRecordingExportProgress.update(
-        progress,
-        phase: renderingGIFPhase,
-        fraction: Double(index + 1) / Double(plan.frameCount)
-      )
-    }
+      defer {
+        screenReader?.close()
+        webcamReader?.close()
+      }
 
-    PostRecordingExportProgress.update(
-      progress,
-      phase: finalizingGIFPhase,
-      fraction: nil
-    )
-    guard CGImageDestinationFinalize(destination) else {
-      throw exportError("Unable to finalize GIF.")
-    }
-    PostRecordingExportProgress.update(
-      progress,
-      phase: finalizingGIFPhase,
-      fraction: 1
-    )
+      let screenGenerator = makeImageGenerator(url: project.inputURL)
+      let webcamGenerator = project.overlaysBurnedIn ? nil : project.webcamURL.map(makeImageGenerator(url:))
+      let destinationProperties: [CFString: Any] = [
+        kCGImagePropertyGIFDictionary: [
+          kCGImagePropertyGIFLoopCount: 0
+        ]
+      ]
+      let frameProperties: [CFString: Any] = [
+        kCGImagePropertyGIFDictionary: [
+          kCGImagePropertyGIFDelayTime: Double(plan.frameDelayMS) / 1000.0
+        ]
+      ]
+      guard let destination = CGImageDestinationCreateWithURL(
+        outputURL as CFURL,
+        UTType.gif.identifier as CFString,
+        plan.frameCount,
+        nil
+      ) else {
+        throw exportError("Unable to create GIF writer.")
+      }
+      CGImageDestinationSetProperties(destination, destinationProperties as CFDictionary)
+
+      for index in 0..<plan.frameCount {
+        guard let timeMS = ExportPlanner.gifFrameTimeMS(plan: plan, index: index) else {
+          throw exportError("Unable to resolve GIF frame timing.")
+        }
+        let seconds = Double(timeMS) / 1000.0
+        let frame = try await PostRecordingCompositor.makeFrameImage(
+          time: CMTime(seconds: seconds, preferredTimescale: 600),
+          seconds: seconds,
+          renderSize: renderSize,
+          screenReader: screenReader,
+          webcamReader: webcamReader,
+          screenGenerator: screenGenerator,
+          webcamGenerator: webcamGenerator,
+          project: project
+        )
+        autoreleasepool {
+          CGImageDestinationAddImage(destination, frame, frameProperties as CFDictionary)
+        }
+        await MainActor.run {
+          PostRecordingExportProgress.update(
+            progress,
+            phase: renderingGIFPhase,
+            fraction: Double(index + 1) / Double(plan.frameCount)
+          )
+        }
+      }
+
+      await MainActor.run {
+        PostRecordingExportProgress.update(
+          progress,
+          phase: finalizingGIFPhase,
+          fraction: nil
+        )
+      }
+      guard CGImageDestinationFinalize(destination) else {
+        throw exportError("Unable to finalize GIF.")
+      }
+      await MainActor.run {
+        PostRecordingExportProgress.update(
+          progress,
+          phase: finalizingGIFPhase,
+          fraction: 1
+        )
+      }
+    }.value
   }
 
   private static func renderCompositedVisualAsset(
@@ -144,55 +182,10 @@ enum PostRecordingProjectExporter {
 
     let renderSize = evenSize(try await resolvedVideoSize(project: project), scale: options.scale.factor)
     let frameRate = max(1, options.frameRate.rawValue)
-    let frameCount = max(1, Int(ceil(exportState.trimmedDurationSeconds * Double(frameRate))))
-    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+    let trimmedDurationSeconds = exportState.trimmedDurationSeconds
+    let trimStartSeconds = Double(exportState.trimStartMS) / 1000.0
+    let frameCount = max(1, Int(ceil(trimmedDurationSeconds * Double(frameRate))))
     let bitrate = max(2_000_000, Int(renderSize.width * renderSize.height * CGFloat(frameRate) * bitrateMultiplier(options)))
-    let input = AVAssetWriterInput(
-      mediaType: .video,
-      outputSettings: [
-        AVVideoCodecKey: AVVideoCodecType.h264,
-        AVVideoWidthKey: Int(renderSize.width),
-        AVVideoHeightKey: Int(renderSize.height),
-        AVVideoColorPropertiesKey: VideoRecordingColorPolicy.videoColorProperties(for: .h264),
-        AVVideoCompressionPropertiesKey: [
-          AVVideoAverageBitRateKey: bitrate,
-          AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
-        ]
-      ]
-    )
-    input.expectsMediaDataInRealTime = false
-    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-      assetWriterInput: input,
-      sourcePixelBufferAttributes: [
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-        kCVPixelBufferWidthKey as String: Int(renderSize.width),
-        kCVPixelBufferHeightKey as String: Int(renderSize.height),
-        kCVPixelBufferCGImageCompatibilityKey as String: true,
-        kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
-        kCVImageBufferCGColorSpaceKey as String: VideoRecordingColorPolicy.cgColorSpace(for: .h264)
-      ]
-    )
-    guard writer.canAdd(input) else {
-      throw exportError("Unable to configure video writer.")
-    }
-    writer.add(input)
-    guard writer.startWriting() else {
-      throw writer.error ?? exportError("Unable to start video writer.")
-    }
-    writer.startSession(atSourceTime: .zero)
-
-    let screenGenerator = makeImageGenerator(url: project.inputURL)
-    let webcamGenerator = project.overlaysBurnedIn ? nil : project.webcamURL.map(makeImageGenerator(url:))
-    let frameDuration = CMTime(value: 1, timescale: CMTimeScale(frameRate))
-    screenGenerator.requestedTimeToleranceBefore = frameDuration
-    screenGenerator.requestedTimeToleranceAfter = frameDuration
-    webcamGenerator?.requestedTimeToleranceBefore = frameDuration
-    webcamGenerator?.requestedTimeToleranceAfter = frameDuration
-
-    guard let pixelBufferPool = adaptor.pixelBufferPool else {
-      throw exportError("Unable to allocate video frame buffers.")
-    }
-
     let renderingVideoPhase = String(localized: "Rendering video...", bundle: AppLocalizer.shared.bundle)
     let finalizingVideoPhase = String(localized: "Finalizing rendered video...", bundle: AppLocalizer.shared.bundle)
     PostRecordingExportProgress.update(
@@ -200,66 +193,152 @@ enum PostRecordingProjectExporter {
       phase: renderingVideoPhase,
       fraction: 0
     )
-    for frameIndex in 0..<frameCount {
-      while !input.isReadyForMoreMediaData {
-        try await Task.sleep(nanoseconds: 8_000_000)
-      }
 
-      var maybeBuffer: CVPixelBuffer?
-      let status = CVPixelBufferPoolCreatePixelBuffer(nil, pixelBufferPool, &maybeBuffer)
-      guard status == kCVReturnSuccess, let pixelBuffer = maybeBuffer else {
-        throw exportError("Unable to allocate video frame.")
-      }
-      VideoRecordingColorPolicy.tag(pixelBuffer, for: .h264)
-
-      let presentationTime = CMTimeMultiply(frameDuration, multiplier: Int32(frameIndex))
-      let seconds = Double(exportState.trimStartMS) / 1000.0 + CMTimeGetSeconds(presentationTime)
-      try await PostRecordingCompositor.renderFrame(
-        into: pixelBuffer,
-        time: CMTime(seconds: seconds, preferredTimescale: 600),
-        seconds: seconds,
-        renderSize: renderSize,
-        screenGenerator: screenGenerator,
-        webcamGenerator: webcamGenerator,
-        project: project
-      )
-      guard adaptor.append(pixelBuffer, withPresentationTime: presentationTime) else {
-        throw writer.error ?? exportError("Unable to append video frame.")
-      }
-      PostRecordingExportProgress.update(
-        progress,
-        phase: renderingVideoPhase,
-        fraction: 0.75 * Double(frameIndex + 1) / Double(frameCount)
-      )
-    }
-
-    PostRecordingExportProgress.update(
-      progress,
-      phase: finalizingVideoPhase,
-      fraction: nil
+    let trimRange = CMTimeRange(
+      start: CMTime(seconds: trimStartSeconds, preferredTimescale: 600),
+      duration: CMTime(seconds: max(0.1, trimmedDurationSeconds + 0.25), preferredTimescale: 600)
     )
-    input.markAsFinished()
-    nonisolated(unsafe) let unsafeWriter = writer
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      unsafeWriter.finishWriting {
-        continuation.resume()
-      }
-    }
-    switch unsafeWriter.status {
-    case .completed:
-      PostRecordingExportProgress.update(
-        progress,
-        phase: finalizingVideoPhase,
-        fraction: 0.75
+    let webcamRange = CMTimeRange(
+      start: CMTime(seconds: max(0, trimStartSeconds + project.webcamTimeOffsetSeconds), preferredTimescale: 600),
+      duration: CMTime(seconds: max(0.1, trimmedDurationSeconds + 0.25), preferredTimescale: 600)
+    )
+    let projectBox = UncheckedSendableBox(value: project)
+
+    try await Task.detached(priority: .userInitiated) {
+      let project = projectBox.value
+      let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+      let input = AVAssetWriterInput(
+        mediaType: .video,
+        outputSettings: [
+          AVVideoCodecKey: AVVideoCodecType.h264,
+          AVVideoWidthKey: Int(renderSize.width),
+          AVVideoHeightKey: Int(renderSize.height),
+          AVVideoColorPropertiesKey: VideoRecordingColorPolicy.videoColorProperties(for: .h264),
+          AVVideoCompressionPropertiesKey: [
+            AVVideoAverageBitRateKey: bitrate,
+            AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
+          ]
+        ]
       )
-      break
-    case .failed:
-      throw unsafeWriter.error ?? exportError("Video writer failed.")
-    case .cancelled:
-      throw exportError("Video writer was cancelled.")
-    default:
-      throw unsafeWriter.error ?? exportError("Video writer did not complete.")
-    }
+      input.expectsMediaDataInRealTime = false
+      let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+        assetWriterInput: input,
+        sourcePixelBufferAttributes: [
+          kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+          kCVPixelBufferWidthKey as String: Int(renderSize.width),
+          kCVPixelBufferHeightKey as String: Int(renderSize.height),
+          kCVPixelBufferCGImageCompatibilityKey as String: true,
+          kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+          kCVImageBufferCGColorSpaceKey as String: VideoRecordingColorPolicy.cgColorSpace(for: .h264)
+        ]
+      )
+      guard writer.canAdd(input) else {
+        throw exportError("Unable to configure video writer.")
+      }
+      writer.add(input)
+      guard writer.startWriting() else {
+        throw writer.error ?? exportError("Unable to start video writer.")
+      }
+      writer.startSession(atSourceTime: .zero)
+
+      let screenReader = await SequentialVideoFrameReader.open(url: project.inputURL, timeRange: trimRange)
+      let webcamReader: SequentialVideoFrameReader?
+      if !project.overlaysBurnedIn, let webcamURL = project.webcamURL {
+        webcamReader = await SequentialVideoFrameReader.open(url: webcamURL, timeRange: webcamRange)
+      } else {
+        webcamReader = nil
+      }
+      defer {
+        screenReader?.close()
+        webcamReader?.close()
+      }
+
+      let screenGenerator = makeImageGenerator(url: project.inputURL)
+      let webcamGenerator = project.overlaysBurnedIn ? nil : project.webcamURL.map(makeImageGenerator(url:))
+      let frameDuration = CMTime(value: 1, timescale: CMTimeScale(frameRate))
+      screenGenerator.requestedTimeToleranceBefore = frameDuration
+      screenGenerator.requestedTimeToleranceAfter = frameDuration
+      webcamGenerator?.requestedTimeToleranceBefore = frameDuration
+      webcamGenerator?.requestedTimeToleranceAfter = frameDuration
+
+      guard let pixelBufferPool = adaptor.pixelBufferPool else {
+        throw exportError("Unable to allocate video frame buffers.")
+      }
+
+      for frameIndex in 0..<frameCount {
+        while !input.isReadyForMoreMediaData {
+          try await Task.sleep(nanoseconds: 8_000_000)
+        }
+
+        var maybeBuffer: CVPixelBuffer?
+        let status = CVPixelBufferPoolCreatePixelBuffer(nil, pixelBufferPool, &maybeBuffer)
+        guard status == kCVReturnSuccess, let pixelBuffer = maybeBuffer else {
+          throw exportError("Unable to allocate video frame.")
+        }
+        VideoRecordingColorPolicy.tag(pixelBuffer, for: .h264)
+
+        let presentationTime = CMTimeMultiply(frameDuration, multiplier: Int32(frameIndex))
+        let seconds = trimStartSeconds + CMTimeGetSeconds(presentationTime)
+        try await PostRecordingCompositor.renderFrame(
+          into: pixelBuffer,
+          time: CMTime(seconds: seconds, preferredTimescale: 600),
+          seconds: seconds,
+          renderSize: renderSize,
+          screenReader: screenReader,
+          webcamReader: webcamReader,
+          screenGenerator: screenGenerator,
+          webcamGenerator: webcamGenerator,
+          project: project
+        )
+        let appended = autoreleasepool {
+          adaptor.append(pixelBuffer, withPresentationTime: presentationTime)
+        }
+        guard appended else {
+          throw writer.error ?? exportError("Unable to append video frame.")
+        }
+        if frameIndex % 4 == 0 || frameIndex == frameCount - 1 {
+          let fraction = 0.75 * Double(frameIndex + 1) / Double(frameCount)
+          await MainActor.run {
+            PostRecordingExportProgress.update(
+              progress,
+              phase: renderingVideoPhase,
+              fraction: fraction
+            )
+          }
+        }
+      }
+
+      await MainActor.run {
+        PostRecordingExportProgress.update(
+          progress,
+          phase: finalizingVideoPhase,
+          fraction: nil
+        )
+      }
+      input.markAsFinished()
+      nonisolated(unsafe) let unsafeWriter = writer
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        unsafeWriter.finishWriting {
+          continuation.resume()
+        }
+      }
+      switch unsafeWriter.status {
+      case .completed:
+        await MainActor.run {
+          PostRecordingExportProgress.update(
+            progress,
+            phase: finalizingVideoPhase,
+            fraction: 0.75
+          )
+        }
+      case .failed:
+        throw unsafeWriter.error ?? exportError("Video writer failed.")
+      case .cancelled:
+        throw exportError("Video writer was cancelled.")
+      default:
+        throw unsafeWriter.error ?? exportError("Video writer did not complete.")
+      }
+    }.value
   }
 
   private static func mergeRenderedVideoWithSourceAudio(
@@ -352,7 +431,7 @@ enum PostRecordingProjectExporter {
     PostRecordingExportProgress.update(progress, phase: phase, fraction: progressBase + progressScale)
   }
 
-  private static func makeImageGenerator(url: URL) -> AVAssetImageGenerator {
+  nonisolated private static func makeImageGenerator(url: URL) -> AVAssetImageGenerator {
     let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
     generator.appliesPreferredTrackTransform = true
     generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
@@ -411,7 +490,7 @@ enum PostRecordingProjectExporter {
     }
   }
 
-  private static func exportError(_ message: String) -> NSError {
+  nonisolated private static func exportError(_ message: String) -> NSError {
     NSError(domain: "VivyShot.Export", code: -200, userInfo: [NSLocalizedDescriptionKey: message])
   }
 }
