@@ -9,8 +9,7 @@ final class StoreSettingsViewController: NSViewController {
   private let presentPaywall: () -> Void
   private let contentStack = NSStackView()
   private var cancellables: Set<AnyCancellable> = []
-  private var isTabVisible = false
-  private var needsRebuildWhenVisible = false
+  private var rebuildState: TabRebuildState = .hiddenClean
 
   init(
     storeManager: StoreManager,
@@ -56,16 +55,14 @@ final class StoreSettingsViewController: NSViewController {
 
   override func viewWillAppear() {
     super.viewWillAppear()
-    isTabVisible = true
-    if needsRebuildWhenVisible {
-      needsRebuildWhenVisible = false
+    if rebuildState.handleWillAppear() {
       rebuildContent()
     }
   }
 
   override func viewWillDisappear() {
     super.viewWillDisappear()
-    isTabVisible = false
+    rebuildState.handleWillDisappear()
   }
 
   override func viewDidAppear() {
@@ -94,11 +91,15 @@ final class StoreSettingsViewController: NSViewController {
   }
 
   private func requestRebuild() {
-    guard isTabVisible else {
-      needsRebuildWhenVisible = true
+    guard rebuildState.markDirty() else {
       return
     }
-    rebuildContent()
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.rebuildState.consumeScheduledRebuild() else {
+        return
+      }
+      self.rebuildContent()
+    }
   }
 
   private func rebuildContent() {

@@ -110,29 +110,34 @@ extension RegionSelectionView {
   func startRecordingToolbarPassthrough() {
     stopRecordingToolbarPassthrough()
     let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
-    recordingPointerGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
+    let globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.updateRecordingToolbarPassthrough()
       }
     }
-    recordingPointerLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+    let localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
       MainActor.assumeIsolated {
         self?.updateRecordingToolbarPassthrough()
       }
       return event
     }
+    recordingPassthroughState = .monitoring(global: globalMonitor, local: localMonitor)
     (window as? RegionSelectionWindow)?.passthroughActivationApp?.activate(options: [])
     updateRecordingToolbarPassthrough()
   }
 
   func stopRecordingToolbarPassthrough() {
-    if let monitor = recordingPointerGlobalMonitor {
-      NSEvent.removeMonitor(monitor)
-      recordingPointerGlobalMonitor = nil
-    }
-    if let monitor = recordingPointerLocalMonitor {
-      NSEvent.removeMonitor(monitor)
-      recordingPointerLocalMonitor = nil
+    switch recordingPassthroughState {
+    case .inactive:
+      break
+    case .monitoring(let global, let local):
+      if let global {
+        NSEvent.removeMonitor(global)
+      }
+      if let local {
+        NSEvent.removeMonitor(local)
+      }
+      recordingPassthroughState = .inactive
     }
     if window?.ignoresMouseEvents == true {
       window?.ignoresMouseEvents = false

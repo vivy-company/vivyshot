@@ -1,6 +1,46 @@
 import AppKit
 import Darwin
 
+/// Explicit lifecycle state machine for lazily-created app windows released on close.
+@MainActor
+private enum ManagedWindowSlot<Controller: NSWindowController> {
+  case closed
+  case open(Controller)
+
+  mutating func openOrReuse(make: () -> Controller) -> Controller {
+    switch self {
+    case .open(let existing):
+      return existing
+    case .closed:
+      let created = make()
+      self = .open(created)
+      return created
+    }
+  }
+
+  func closeIfOpen() {
+    if case .open(let controller) = self {
+      controller.close()
+    }
+  }
+
+  /// Transitions `.open` -> `.closed` and extends the controller's lifetime across the current
+  /// AppKit `windowWillClose` call stack before releasing it and trimming malloc pages.
+  mutating func transitionToClosed(matching closingController: Controller? = nil) {
+    guard case .open(let active) = self else {
+      return
+    }
+    if let closingController, active !== closingController {
+      return
+    }
+    self = .closed
+    DispatchQueue.main.async {
+      withExtendedLifetime(active) {}
+      _ = malloc_zone_pressure_relief(nil, 0)
+    }
+  }
+}
+
 /// Owns app-level windows that are reachable from multiple features, creating them lazily and releasing them on close.
 @MainActor
 final class AppWindowPresenter {
@@ -12,10 +52,10 @@ final class AppWindowPresenter {
   private let launchAtLoginController: LaunchAtLoginController
   private let toastPresenter: ToastPresenting
 
-  private var paywallWindowController: PaywallWindowController?
-  private var welcomeWindowController: WelcomeWindowController?
-  private var statisticsWindowController: StatisticsWindowController?
-  private var settingsWindowController: SettingsWindowController?
+  private var paywallSlot: ManagedWindowSlot<PaywallWindowController> = .closed
+  private var welcomeSlot: ManagedWindowSlot<WelcomeWindowController> = .closed
+  private var statisticsSlot: ManagedWindowSlot<StatisticsWindowController> = .closed
+  private var settingsSlot: ManagedWindowSlot<SettingsWindowController> = .closed
   private var lastSelectedSettingsTabIndex = 0
   private lazy var captureTransitionPreviewCoordinator = CaptureTransitionPreviewCoordinator(
     settings: settings,
@@ -61,26 +101,23 @@ final class AppWindowPresenter {
   }
 
   func presentPaywall() {
-    let controller = paywallWindowController ?? makePaywallWindowController()
-    paywallWindowController = controller
+    let controller = paywallSlot.openOrReuse { makePaywallWindowController() }
     controller.show()
   }
 
   func dismissPaywall() {
-    paywallWindowController?.close()
+    paywallSlot.closeIfOpen()
   }
 
   func presentSettings() {
-    let controller = settingsWindowController ?? makeSettingsWindowController()
-    settingsWindowController = controller
+    let controller = settingsSlot.openOrReuse { makeSettingsWindowController() }
     controller.show()
   }
 
   func presentWelcome(
     onStartCapture: @escaping () -> Void = {}
   ) {
-    let controller = welcomeWindowController ?? makeWelcomeWindowController()
-    welcomeWindowController = controller
+    let controller = welcomeSlot.openOrReuse { makeWelcomeWindowController() }
     controller.show(
       onStartCapture: onStartCapture,
       onOpenSettings: { [weak self] in
@@ -99,8 +136,7 @@ final class AppWindowPresenter {
   }
 
   func presentStatistics() {
-    let controller = statisticsWindowController ?? makeStatisticsWindowController()
-    statisticsWindowController = controller
+    let controller = statisticsSlot.openOrReuse { makeStatisticsWindowController() }
     controller.show()
   }
 
@@ -109,8 +145,7 @@ final class AppWindowPresenter {
       localizer: localizer,
       storeManager: storeManager,
       onClose: { [weak self] in
-        self?.paywallWindowController = nil
-        self?.scheduleMemoryPressureRelief()
+        self?.paywallSlot.transitionToClosed()
       }
     )
   }
@@ -121,8 +156,7 @@ final class AppWindowPresenter {
       localizer: localizer,
       welcomeStateStore: welcomeStateStore,
       onClose: { [weak self] in
-        self?.welcomeWindowController = nil
-        self?.scheduleMemoryPressureRelief()
+        self?.welcomeSlot.transitionToClosed()
       }
     )
   }
@@ -136,8 +170,7 @@ final class AppWindowPresenter {
         self?.presentPaywall()
       },
       onClose: { [weak self] in
-        self?.statisticsWindowController = nil
-        self?.scheduleMemoryPressureRelief()
+        self?.statisticsSlot.transitionToClosed()
       }
     )
   }
@@ -156,15 +189,8 @@ final class AppWindowPresenter {
       previewActions: settingsPreviewActions,
       onClose: { [weak self] selectedTabIndex in
         self?.lastSelectedSettingsTabIndex = selectedTabIndex
-        self?.settingsWindowController = nil
-        self?.scheduleMemoryPressureRelief()
+        self?.settingsSlot.transitionToClosed()
       }
     )
-  }
-
-  private func scheduleMemoryPressureRelief() {
-    DispatchQueue.main.async {
-      _ = malloc_zone_pressure_relief(nil, 0)
-    }
   }
 }

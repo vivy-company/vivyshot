@@ -1278,6 +1278,31 @@ final class AppTests: XCTestCase {
     window.close()
   }
 
+  func testTabRebuildStateMachineTransitions() {
+    var state: TabRebuildState = .hiddenClean
+    XCTAssertFalse(state.markDirty())
+    XCTAssertEqual(state, .hiddenDirty)
+    XCTAssertFalse(state.consumeScheduledRebuild())
+
+    XCTAssertTrue(state.handleWillAppear())
+    XCTAssertEqual(state, .visibleIdle)
+
+    XCTAssertTrue(state.markDirty())
+    XCTAssertEqual(state, .visibleRebuildScheduled)
+    XCTAssertFalse(state.markDirty(), "Coalesced dirty mark while rebuild is already scheduled")
+
+    state.handleWillDisappear()
+    XCTAssertEqual(state, .hiddenDirty)
+    XCTAssertFalse(state.consumeScheduledRebuild(), "Scheduled rebuild must not execute after disappearing")
+
+    XCTAssertTrue(state.handleWillAppear())
+    XCTAssertEqual(state, .visibleIdle)
+
+    XCTAssertTrue(state.markDirty())
+    XCTAssertTrue(state.consumeScheduledRebuild())
+    XCTAssertEqual(state, .visibleIdle)
+  }
+
   private func isDarkPixel(in image: CGImage, x: Int, y: Int) throws -> Bool {
     let pixel = try rgbPixel(in: image, x: x, y: y)
     return pixel.red < 64 && pixel.green < 64 && pixel.blue < 64

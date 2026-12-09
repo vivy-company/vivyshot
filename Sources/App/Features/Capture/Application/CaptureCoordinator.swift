@@ -45,26 +45,28 @@ private func makeMappedDetachedImageCopy(_ image: CGImage) -> CGImage? {
     return nil
   }
 
-  let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
   let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+  let fallbackColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+  let candidateSpaces: [CGColorSpace] = image.colorSpace.map { [$0, fallbackColorSpace] } ?? [fallbackColorSpace]
 
-  let didDraw: Bool = {
-    guard let context = CGContext(
+  var resolvedColorSpace: CGColorSpace?
+  for candidateSpace in candidateSpaces {
+    if let context = CGContext(
       data: mapped,
       width: width,
       height: height,
       bitsPerComponent: 8,
       bytesPerRow: stride,
-      space: colorSpace,
+      space: candidateSpace,
       bitmapInfo: bitmapInfo
-    ) else {
-      return false
+    ) {
+      context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+      resolvedColorSpace = candidateSpace
+      break
     }
-    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-    return true
-  }()
+  }
 
-  guard didDraw else {
+  guard let colorSpace = resolvedColorSpace else {
     munmap(mapped, mappedSize)
     return nil
   }

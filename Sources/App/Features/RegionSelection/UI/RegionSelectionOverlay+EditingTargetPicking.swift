@@ -15,17 +15,19 @@ extension RegionSelectionView {
   private static let liveWindowPickCacheTTL: CFTimeInterval = 0.25
 
   func invalidateWindowPickCache() {
-    cachedWindowPickEntries = nil
-    cachedWindowPickTimestamp = 0
+    windowPickCacheState = .empty
   }
 
   private func windowPickEntriesForCurrentMode() -> [CachedWindowPickEntry] {
     let now = CACurrentMediaTime()
-    if let cached = cachedWindowPickEntries {
-      // During `.selecting`, the screen is frozen so window bounds cannot change.
-      if mode == .selecting || (now - cachedWindowPickTimestamp) < Self.liveWindowPickCacheTTL {
-        return cached
-      }
+    switch (renderPhase, windowPickCacheState) {
+    case (.selecting, .frozenSession(let entries)):
+      return entries
+    case (.editingLiveWindowPick, .liveCached(let entries, let capturedAt))
+      where (now - capturedAt) < Self.liveWindowPickCacheTTL:
+      return entries
+    default:
+      break
     }
 
     let selfPID = ProcessInfo.processInfo.processIdentifier
@@ -95,8 +97,14 @@ extension RegionSelectionView {
       )
     }
 
-    cachedWindowPickEntries = entries
-    cachedWindowPickTimestamp = now
+    switch renderPhase {
+    case .selecting:
+      windowPickCacheState = .frozenSession(entries)
+    case .editingLiveWindowPick:
+      windowPickCacheState = .liveCached(entries: entries, capturedAt: now)
+    case .editingFrozen, .editingLiveScreenPick, .recordingPassThrough, .stitchPassThrough:
+      windowPickCacheState = .empty
+    }
     return entries
   }
 

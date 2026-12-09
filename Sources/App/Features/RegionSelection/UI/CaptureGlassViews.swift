@@ -86,7 +86,7 @@ final class CaptureTypeSidebarView: NSView {
   private var selectedType: CaptureContentType
   private let onSelectType: (CaptureContentType) -> Void
   private let container: FloatingGlassContainerView
-  private let panelView = NSView()
+  private let panelView: FixedSizeSidebarPanelView
   private let selectionRail = NSView()
   private var typeButtons: [CaptureContentType: CaptureTypeSidebarButton] = [:]
 
@@ -100,12 +100,7 @@ final class CaptureTypeSidebarView: NSView {
 
     let count = CGFloat(CaptureContentType.allCases.count)
     let railHeight = max(44, count * 44 + max(0, count - 1) * 4)
-    panelView.frame = CGRect(x: 0, y: 0, width: 44, height: railHeight)
-    panelView.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-      panelView.widthAnchor.constraint(equalToConstant: 44),
-      panelView.heightAnchor.constraint(equalToConstant: railHeight),
-    ])
+    panelView = FixedSizeSidebarPanelView(fixedSize: NSSize(width: 44, height: railHeight))
 
     container = FloatingGlassContainerView(
       contentView: panelView,
@@ -299,4 +294,22 @@ private final class CaptureTypeSidebarButton: NSView {
     dotView.isHidden = !isSelected
     applyDotColor()
   }
+}
+
+private final class FixedSizeSidebarPanelView: NSView {
+  private let fixedSize: NSSize
+
+  init(fixedSize: NSSize) {
+    self.fixedSize = fixedSize
+    super.init(frame: CGRect(origin: .zero, size: fixedSize))
+    translatesAutoresizingMaskIntoConstraints = true
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override var intrinsicContentSize: NSSize { fixedSize }
+  override var fittingSize: NSSize { fixedSize }
 }

@@ -94,6 +94,7 @@ final class CaptureShaderTransitionView: NSView {
   private func stopDisplayLink() {
     frameTimer?.invalidate()
     frameTimer = nil
+    layer?.contents = nil
   }
 
   private func tick(currentTime: CFTimeInterval) {

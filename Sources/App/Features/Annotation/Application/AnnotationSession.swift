@@ -131,9 +131,12 @@ final class AnnotationSession {
   }
 
   private func append(_ command: AnnotationCommand) -> CGImage? {
+    guard let updated = renderIncremental(command: command, onto: renderedImage) else {
+      return nil
+    }
     commands.append(command)
     undone.removeAll()
-    return renderIncremental(command: command, onto: renderedImage)
+    return updated
   }
 
   private func renderIncremental(command: AnnotationCommand, onto sourceImage: CGImage) -> CGImage? {

@@ -1,6 +1,61 @@
 import AppKit
 import Combine
 
+/// Explicit visibility/invalidation state machine for tabs that defer rebuilds while hidden.
+enum TabRebuildState: Equatable {
+  case hiddenClean
+  case hiddenDirty
+  case visibleIdle
+  case visibleRebuildScheduled
+
+  mutating func handleWillAppear() -> Bool {
+    switch self {
+    case .hiddenDirty:
+      self = .visibleIdle
+      return true
+    case .hiddenClean, .visibleIdle:
+      self = .visibleIdle
+      return false
+    case .visibleRebuildScheduled:
+      return false
+    }
+  }
+
+  mutating func handleWillDisappear() {
+    switch self {
+    case .visibleRebuildScheduled, .hiddenDirty:
+      self = .hiddenDirty
+    case .visibleIdle, .hiddenClean:
+      self = .hiddenClean
+    }
+  }
+
+  /// Returns `true` when the caller should schedule a coalesced async rebuild.
+  mutating func markDirty() -> Bool {
+    switch self {
+    case .hiddenClean, .hiddenDirty:
+      self = .hiddenDirty
+      return false
+    case .visibleIdle:
+      self = .visibleRebuildScheduled
+      return true
+    case .visibleRebuildScheduled:
+      return false
+    }
+  }
+
+  /// Returns `true` if the tab is still visible and should perform the scheduled rebuild now.
+  mutating func consumeScheduledRebuild() -> Bool {
+    switch self {
+    case .visibleRebuildScheduled:
+      self = .visibleIdle
+      return true
+    case .hiddenClean, .hiddenDirty, .visibleIdle:
+      return false
+    }
+  }
+}
+
 /// Base view controller for scrollable grouped-section AppKit settings tabs.
 @MainActor
 class SettingsFormTabViewController: NSViewController {
@@ -9,9 +64,7 @@ class SettingsFormTabViewController: NSViewController {
   let contentStack = NSStackView()
   var cancellables: Set<AnyCancellable> = []
   private var suppressRebuildDepth = 0
-  private var isTabVisible = false
-  private var needsRebuildWhenVisible = false
-  private var rebuildScheduled = false
+  private var rebuildState: TabRebuildState = .hiddenClean
 
   init(settings: AppSettings, localizer: AppLocalizer) {
     self.settings = settings
@@ -52,16 +105,14 @@ class SettingsFormTabViewController: NSViewController {
 
   override func viewWillAppear() {
     super.viewWillAppear()
-    isTabVisible = true
-    if needsRebuildWhenVisible {
-      needsRebuildWhenVisible = false
+    if rebuildState.handleWillAppear() {
       rebuildSections()
     }
   }
 
   override func viewWillDisappear() {
     super.viewWillDisappear()
-    isTabVisible = false
+    rebuildState.handleWillDisappear()
   }
 
   func observeCommonChanges() {
@@ -82,19 +133,11 @@ class SettingsFormTabViewController: NSViewController {
   }
 
   private func requestRebuild() {
-    guard isTabVisible else {
-      needsRebuildWhenVisible = true
+    guard rebuildState.markDirty() else {
       return
     }
-    guard !rebuildScheduled else {
-      return
-    }
-    rebuildScheduled = true
     DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.rebuildScheduled = false
-      guard self.isTabVisible else {
-        self.needsRebuildWhenVisible = true
+      guard let self, self.rebuildState.consumeScheduledRebuild() else {
         return
       }
       self.rebuildSections()

@@ -6,26 +6,36 @@ import VideoToolbox
 
 /// Decodes video frames sequentially via `AVAssetReader` to avoid per-frame GOP random-access seeks.
 final class SequentialVideoFrameReader {
+  private struct DecodedFrame {
+    let timeSeconds: Double
+    let image: CGImage
+  }
+
+  private struct PendingSample {
+    let timeSeconds: Double
+    let buffer: CMSampleBuffer
+  }
+
+  private enum ReaderState {
+    case reading(current: DecodedFrame?, pending: PendingSample?)
+    case exhausted(last: DecodedFrame?)
+    case closed
+  }
+
   private let reader: AVAssetReader
   private let output: AVAssetReaderTrackOutput
-  private let preferredTransform: CGAffineTransform
-  private var currentImage: CGImage?
-  private var currentTimeSeconds: Double = -.infinity
-  private var nextSample: (timeSeconds: Double, buffer: CMSampleBuffer)?
-  private var finished = false
+  private var state: ReaderState = .reading(current: nil, pending: nil)
 
   private init(
     reader: AVAssetReader,
-    output: AVAssetReaderTrackOutput,
-    preferredTransform: CGAffineTransform
+    output: AVAssetReaderTrackOutput
   ) {
     self.reader = reader
     self.output = output
-    self.preferredTransform = preferredTransform
   }
 
   deinit {
-    reader.cancelReading()
+    close()
   }
 
   static func open(url: URL, timeRange: CMTimeRange? = nil) async -> SequentialVideoFrameReader? {
@@ -34,6 +44,10 @@ final class SequentialVideoFrameReader {
       return nil
     }
     let transform = (try? await track.load(.preferredTransform)) ?? .identity
+    // Defer rotated tracks to AVAssetImageGenerator(appliesPreferredTrackTransform = true).
+    guard transform.isIdentity else {
+      return nil
+    }
     guard let reader = try? AVAssetReader(asset: asset) else {
       return nil
     }
@@ -52,76 +66,59 @@ final class SequentialVideoFrameReader {
     guard reader.startReading() else {
       return nil
     }
-    return SequentialVideoFrameReader(reader: reader, output: output, preferredTransform: transform)
+    return SequentialVideoFrameReader(reader: reader, output: output)
   }
 
   func image(atSeconds targetSeconds: Double) -> CGImage? {
     let tolerance = 0.002
-    while !finished {
-      if nextSample == nil {
-        guard let sample = output.copyNextSampleBuffer() else {
-          finished = true
-          break
-        }
-        let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
-        nextSample = (pts.isFinite ? pts : currentTimeSeconds, sample)
-      }
-
-      guard let pending = nextSample else {
-        break
-      }
-
-      if currentImage == nil || pending.timeSeconds <= targetSeconds + tolerance {
-        nextSample = nil
-        if let pixelBuffer = CMSampleBufferGetImageBuffer(pending.buffer) {
-          var created: CGImage?
-          VTCreateCGImageFromCVPixelBuffer(pixelBuffer, options: nil, imageOut: &created)
-          if let created {
-            currentImage = applyPreferredTransformIfNeeded(created)
-            currentTimeSeconds = pending.timeSeconds
+    while true {
+      switch state {
+      case .closed:
+        return nil
+      case .exhausted(let last):
+        return last?.image
+      case .reading(var current, var pending):
+        if pending == nil {
+          guard let sample = output.copyNextSampleBuffer() else {
+            state = .exhausted(last: current)
+            return current?.image
           }
+          let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
+          let resolvedPTS = pts.isFinite ? pts : (current?.timeSeconds ?? targetSeconds)
+          pending = PendingSample(timeSeconds: resolvedPTS, buffer: sample)
         }
-      } else {
-        break
+
+        guard let next = pending else {
+          state = .exhausted(last: current)
+          return current?.image
+        }
+
+        if current == nil || next.timeSeconds <= targetSeconds + tolerance {
+          pending = nil
+          if let pixelBuffer = CMSampleBufferGetImageBuffer(next.buffer) {
+            var created: CGImage?
+            VTCreateCGImageFromCVPixelBuffer(pixelBuffer, options: nil, imageOut: &created)
+            if let created {
+              current = DecodedFrame(timeSeconds: next.timeSeconds, image: created)
+            }
+          }
+          state = .reading(current: current, pending: pending)
+        } else {
+          state = .reading(current: current, pending: next)
+          return current?.image
+        }
       }
     }
-    return currentImage
   }
 
   func close() {
-    nextSample = nil
-    currentImage = nil
-    finished = true
-    reader.cancelReading()
-  }
-
-  private func applyPreferredTransformIfNeeded(_ image: CGImage) -> CGImage {
-    guard !preferredTransform.isIdentity else {
-      return image
+    switch state {
+    case .closed:
+      return
+    case .reading, .exhausted:
+      state = .closed
+      reader.cancelReading()
     }
-    let sourceRect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-    let transformedRect = sourceRect.applying(preferredTransform)
-    let width = max(2, Int(abs(transformedRect.width).rounded()))
-    let height = max(2, Int(abs(transformedRect.height).rounded()))
-    let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
-    let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-    guard let context = CGContext(
-      data: nil,
-      width: width,
-      height: height,
-      bitsPerComponent: 8,
-      bytesPerRow: width * 4,
-      space: colorSpace,
-      bitmapInfo: bitmapInfo
-    ) else {
-      return image
-    }
-    var transform = preferredTransform
-    transform.tx -= transformedRect.origin.x
-    transform.ty -= transformedRect.origin.y
-    context.concatenate(transform)
-    context.draw(image, in: sourceRect)
-    return context.makeImage() ?? image
   }
 }
 

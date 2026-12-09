@@ -20,6 +20,57 @@ final class RegionSelectionView: NSView {
     case editing
   }
 
+  /// Explicit render phase derived from mode and active pass-through/picking states.
+  enum OverlayRenderPhase: Equatable {
+    case selecting
+    case editingFrozen
+    case editingLiveWindowPick
+    case editingLiveScreenPick
+    case recordingPassThrough
+    case stitchPassThrough
+
+    var showsFrozenBackdrop: Bool {
+      switch self {
+      case .selecting, .editingFrozen:
+        return true
+      case .editingLiveWindowPick, .editingLiveScreenPick, .recordingPassThrough, .stitchPassThrough:
+        return false
+      }
+    }
+  }
+
+  enum WindowPickCacheState {
+    case empty
+    case frozenSession([CachedWindowPickEntry])
+    case liveCached(entries: [CachedWindowPickEntry], capturedAt: CFTimeInterval)
+  }
+
+  enum RecordingPassthroughState {
+    case inactive
+    case monitoring(global: Any?, local: Any?)
+  }
+
+  var renderPhase: OverlayRenderPhase {
+    switch mode {
+    case .selecting:
+      return .selecting
+    case .editing:
+      if recordingActive {
+        return .recordingPassThrough
+      }
+      if stitchState.passThroughOverlayActive {
+        return .stitchPassThrough
+      }
+      if windowCapturePickPending {
+        return .editingLiveWindowPick
+      }
+      if screenCapturePickPending {
+        return .editingLiveScreenPick
+      }
+      return .editingFrozen
+    }
+  }
+
   var frozenImage: CGImage? {
     didSet {
       frozenBackdropView.image = frozenImage
@@ -70,10 +121,8 @@ final class RegionSelectionView: NSView {
   var glassChromeReadyForBackdrop = false
   var floatingChromeState = RegionSelectionFloatingChromeState()
   var toolbarFrameAnimationPending = false
-  var recordingPointerGlobalMonitor: Any?
-  var recordingPointerLocalMonitor: Any?
-  var cachedWindowPickEntries: [CachedWindowPickEntry]?
-  var cachedWindowPickTimestamp: CFTimeInterval = 0
+  var recordingPassthroughState: RecordingPassthroughState = .inactive
+  var windowPickCacheState: WindowPickCacheState = .empty
   var stitchControlPanel: NSPanel?
   var selectedCaptureType: CaptureContentType
   var selectedCaptureMode: CaptureMode = .selection
@@ -258,12 +307,7 @@ final class RegionSelectionView: NSView {
   }
 
   func updateFrozenBackdropVisibility() {
-    let liveTargetPickActive = mode == .editing && (windowCapturePickPending || screenCapturePickPending)
-    let shouldHide =
-      frozenImage == nil ||
-      (recordingActive && mode == .editing) ||
-      (stitchState.passThroughOverlayActive && mode == .editing) ||
-      liveTargetPickActive
+    let shouldHide = frozenImage == nil || !renderPhase.showsFrozenBackdrop
     if frozenBackdropView.isHidden != shouldHide {
       frozenBackdropView.isHidden = shouldHide
     }
@@ -472,20 +516,14 @@ final class RegionSelectionView: NSView {
   }
 
   func drawSelectionChrome(in context: CGContext) {
-    if recordingActive, mode == .editing {
+    switch renderPhase {
+    case .recordingPassThrough:
       drawRecordingFocusOverlay(in: context)
-      return
-    }
-
-    if stitchState.passThroughOverlayActive, mode == .editing {
+    case .stitchPassThrough:
       drawStitchPassThroughFocus(in: context)
-      return
-    }
-
-    switch mode {
     case .selecting:
       drawSelectingOverlay(in: context)
-    case .editing:
+    case .editingFrozen, .editingLiveWindowPick, .editingLiveScreenPick:
       if selectedCaptureMode == .screen {
         drawScreenCaptureOverlay(in: context)
       } else {

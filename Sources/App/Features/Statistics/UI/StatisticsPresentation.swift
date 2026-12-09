@@ -65,11 +65,13 @@ final class StatisticsWindowController: NSWindowController, NSWindowDelegate {
       statisticsViewController = viewController
       window.contentViewController = viewController
     }
+    let wasVisible = window.isVisible
     window.title = String(localized: "Statistics", bundle: localizer.bundle)
     window.subtitle = Self.windowSubtitle(storeManager: storeManager, localizer: localizer)
     window.toolbarStyle = .unified
-    statisticsViewController?.refreshData()
-    if !window.isVisible {
+    if wasVisible {
+      statisticsViewController?.refreshData()
+    } else {
       window.center()
     }
     window.makeKeyAndOrderFront(nil)

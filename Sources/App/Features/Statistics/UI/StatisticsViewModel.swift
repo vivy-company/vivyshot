@@ -4,10 +4,46 @@ import Foundation
 /// Loads dashboard data and owns transient statistics UI state.
 @MainActor
 final class StatisticsViewModel: ObservableObject {
-  private(set) var dashboardData: StatisticsDashboard = .empty
-  private(set) var isLoading = false
-  private(set) var hasLoaded = false
-  private(set) var loadError: String?
+  enum LoadState: Equatable {
+    case idle
+    case loadingInitial
+    case loaded(StatisticsDashboard)
+    case failed(message: String, fallback: StatisticsDashboard)
+  }
+
+  private(set) var loadState: LoadState = .idle
+
+  var dashboardData: StatisticsDashboard {
+    switch loadState {
+    case .idle, .loadingInitial:
+      return .empty
+    case .loaded(let dashboard):
+      return dashboard
+    case .failed(_, let fallback):
+      return fallback
+    }
+  }
+
+  var isLoading: Bool {
+    loadState == .loadingInitial
+  }
+
+  var hasLoaded: Bool {
+    switch loadState {
+    case .loaded, .failed:
+      return true
+    case .idle, .loadingInitial:
+      return false
+    }
+  }
+
+  var loadError: String? {
+    if case .failed(let message, _) = loadState {
+      return message
+    }
+    return nil
+  }
+
 #if DEBUG
   var debugPreviewEnabled = false {
     didSet {
@@ -18,37 +54,24 @@ final class StatisticsViewModel: ObservableObject {
 #endif
 
   func refresh(statisticsStore: StatisticsStore) async {
-    let showInitialLoading = !hasLoaded
-    if showInitialLoading, !isLoading {
-      isLoading = true
-      objectWillChange.send()
+    if loadState == .idle {
+      transition(to: .loadingInitial)
     }
 
-    let nextDashboard = await statisticsStore.dashboardData()
-
-    let nextError: String?
-    let resolvedDashboard: StatisticsDashboard
-    if let nextDashboard {
-      resolvedDashboard = nextDashboard
-      nextError = nil
+    let nextState: LoadState
+    if let dashboard = await statisticsStore.dashboardData() {
+      nextState = .loaded(dashboard)
     } else {
-      resolvedDashboard = dashboardData
-      nextError = "Statistics are temporarily unavailable."
+      nextState = .failed(message: "Statistics are temporarily unavailable.", fallback: dashboardData)
     }
+    transition(to: nextState)
+  }
 
-    let didChange =
-      isLoading != false ||
-      hasLoaded != true ||
-      loadError != nextError ||
-      dashboardData != resolvedDashboard
-
-    isLoading = false
-    hasLoaded = true
-    loadError = nextError
-    dashboardData = resolvedDashboard
-
-    if didChange {
-      objectWillChange.send()
+  private func transition(to nextState: LoadState) {
+    guard loadState != nextState else {
+      return
     }
+    loadState = nextState
+    objectWillChange.send()
   }
 }
