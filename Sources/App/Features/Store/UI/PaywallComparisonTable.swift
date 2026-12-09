@@ -184,7 +184,7 @@ final class ComparisonTableView: NSView {
   }
 
   private func addHorizontalSeparator() {
-    let divider = HairlineDividerView(color: { NSColor.labelColor.withAlphaComponent(0.13) })
+    let divider = HairlineDividerView(height: 0.5, color: { NSColor.labelColor.withAlphaComponent(0.13) })
     rowsStack.addArrangedSubview(divider)
     divider.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
   }

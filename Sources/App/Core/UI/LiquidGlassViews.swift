@@ -818,28 +818,31 @@ final class AppKitCardView: NSView {
 }
 
 final class HairlineDividerView: NSView {
-  private let colorProvider: (() -> NSColor)?
+  static func groupedFormSeparatorColor(for appearance: NSAppearance) -> NSColor {
+    let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    return isDark
+      ? NSColor.white.withAlphaComponent(0.065)
+      : NSColor.black.withAlphaComponent(0.045)
+  }
 
-  init(color: (() -> NSColor)? = nil) {
-    self.colorProvider = color
+  private let colorProvider: ((NSAppearance) -> NSColor)
+
+  init(
+    height: CGFloat = 1,
+    color: (() -> NSColor)? = nil
+  ) {
+    if let color {
+      self.colorProvider = { _ in color() }
+    } else {
+      self.colorProvider = { appearance in
+        Self.groupedFormSeparatorColor(for: appearance)
+      }
+    }
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
-    if color == nil {
-      let separator = NSBox()
-      separator.boxType = .separator
-      separator.translatesAutoresizingMaskIntoConstraints = false
-      addSubview(separator)
-      NSLayoutConstraint.activate([
-        separator.leadingAnchor.constraint(equalTo: leadingAnchor),
-        separator.trailingAnchor.constraint(equalTo: trailingAnchor),
-        separator.topAnchor.constraint(equalTo: topAnchor),
-        separator.bottomAnchor.constraint(equalTo: bottomAnchor),
-      ])
-    } else {
-      wantsLayer = true
-      heightAnchor.constraint(equalToConstant: 0.5).isActive = true
-      applyColor()
-    }
+    wantsLayer = true
+    heightAnchor.constraint(equalToConstant: height).isActive = true
+    applyColor()
   }
 
   @available(*, unavailable)
@@ -853,14 +856,13 @@ final class HairlineDividerView: NSView {
   }
 
   private func applyColor() {
-    guard let colorProvider else { return }
     effectiveAppearance.performAsCurrentDrawingAppearance {
-      layer?.backgroundColor = colorProvider().cgColor
+      layer?.backgroundColor = colorProvider(effectiveAppearance).cgColor
     }
   }
 }
 
-/// Native macOS grouped-settings section backed by `NSBox(.primary)` and `NSBox(.separator)`.
+/// Native macOS grouped-settings section backed by `NSBox(.primary)` with subtle grouped-form dividers.
 @MainActor
 final class GroupedFormSectionView: NSView {
   private let outerStack = NSStackView()
@@ -874,8 +876,8 @@ final class GroupedFormSectionView: NSView {
     headerView: NSView? = nil,
     footerText: String? = nil,
     rows: [NSView] = [],
-    rowHorizontalInset: CGFloat = 12,
-    rowVerticalInset: CGFloat = 9
+    rowHorizontalInset: CGFloat = 10,
+    rowVerticalInset: CGFloat = 10
   ) {
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
@@ -978,7 +980,7 @@ final class GroupedFormSectionView: NSView {
     nil
   }
 
-  func addRow(_ row: NSView, horizontalInset: CGFloat = 12, verticalInset: CGFloat = 9) {
+  func addRow(_ row: NSView, horizontalInset: CGFloat = 10, verticalInset: CGFloat = 10) {
     if !rowViews.isEmpty {
       let dividerContainer = NSView()
       dividerContainer.translatesAutoresizingMaskIntoConstraints = false
