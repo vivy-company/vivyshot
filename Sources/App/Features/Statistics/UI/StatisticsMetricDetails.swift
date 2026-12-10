@@ -71,6 +71,13 @@ enum StatisticsOverviewMetric: String, CaseIterable, Identifiable, Hashable {
     }
   }
 
+  var isCountMetric: Bool {
+    switch self {
+    case .screenshots, .recordings: return true
+    case .recordingTime, .storage: return false
+    }
+  }
+
   func value(for bucket: StatsDailyBucket) -> Double {
     switch self {
     case .screenshots: return Double(bucket.screenshotCount)
@@ -198,16 +205,22 @@ final class StatisticsMetricDetailPanelView: NSView {
     peakTitle: String,
     peakValue: String
   ) -> NSView {
-    let row = NSStackView(views: [
+    let pills = [
       makeSummaryPill(title: totalTitle, value: totalValue),
       makeSummaryPill(title: "Active Days", value: activeDays),
       makeSummaryPill(title: peakTitle, value: peakValue),
-    ])
+    ]
+    let row = NSStackView(views: pills)
     row.orientation = .horizontal
     row.alignment = .top
     row.distribution = .fillEqually
     row.spacing = 12
     row.translatesAutoresizingMaskIntoConstraints = false
+    // `.fillEqually` only equalizes widths; force equal heights so cards
+    // with wrapped values (e.g. "Longest Day") match the tallest card.
+    NSLayoutConstraint.activate(
+      pills.dropFirst().map { $0.heightAnchor.constraint(equalTo: pills[0].heightAnchor) }
+    )
     return row
   }
 
@@ -243,6 +256,25 @@ final class StatisticsMetricDetailPanelView: NSView {
 /// Pure AppKit / CoreGraphics bar chart for metric detail drilldowns.
 @MainActor
 private final class StatisticsMetricDetailChartView: NSView {
+  /// Picks an evenly spaced, human-friendly axis scale so Y-axis labels land
+  /// on round numbers (e.g. 0, 2, 4, 6, 8) instead of arbitrary fractions of
+  /// the raw data maximum (which previously produced labels like 0, 2, 4, 5, 7).
+  private static func axisScale(dataMax: Double, metric: StatisticsOverviewMetric, preferredTicks: Int = 4) -> (maxValue: Double, step: Double) {
+    let fallbackStep: Double = metric.isCountMetric ? 1 : 60_000
+    guard dataMax > 0 else {
+      return (fallbackStep * Double(preferredTicks), fallbackStep)
+    }
+    let roughStep = dataMax / Double(preferredTicks + 1)
+    let magnitude = pow(10, floor(log10(roughStep)))
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+      .map { $0 * magnitude }
+      .first { $0 >= roughStep }
+      ?? 10 * magnitude
+    let normalizedStep = metric.isCountMetric ? max(step, 1) : step
+    let steps = max(1, Int(ceil(dataMax / normalizedStep)))
+    return (Double(steps) * normalizedStep, normalizedStep)
+  }
+
   private let metric: StatisticsOverviewMetric
   private let points: [StatisticsMetricDetailPoint]
   private let accentColor: NSColor
@@ -287,8 +319,10 @@ private final class StatisticsMetricDetailChartView: NSView {
     NSColor.secondaryLabelColor.withAlphaComponent(0.05).setFill()
     plotPath.fill()
 
-    let maxValue = max(points.map(\.value).max() ?? 0, 1)
-    let tickCount = 4
+    let dataMax = points.map(\.value).max() ?? 0
+    let scale = Self.axisScale(dataMax: dataMax, metric: metric)
+    let maxValue = scale.maxValue
+    let tickCount = max(1, Int((maxValue / scale.step).rounded()))
     let yParagraph = NSMutableParagraphStyle()
     yParagraph.alignment = .right
     let axisAttrs: [NSAttributedString.Key: Any] = [

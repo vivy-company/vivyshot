@@ -480,16 +480,20 @@ final class StatisticsRootContentView: NSView {
     topRow.addArrangedSubview(textStack)
     topRow.addArrangedSubview(AppKitUI.makeSpacer())
 
-    let pillsRow = NSStackView(views: [
+    let pills = [
       StatisticsInsightPillView(title: localizer.string("Tracked"), value: dashboardPresentation.totalCaptureCount.formatted()),
       StatisticsInsightPillView(title: localizer.string("Active Days"), value: viewModel.dashboardData.summary.activeCaptureDays.formatted()),
       StatisticsInsightPillView(title: localizer.string("Storage"), value: StatisticsFormatting.formatBytes(viewModel.dashboardData.summary.totalCaptureBytesProduced)),
-    ])
+    ]
+    let pillsRow = NSStackView(views: pills)
     pillsRow.orientation = .horizontal
     pillsRow.alignment = .top
     pillsRow.distribution = .fillEqually
     pillsRow.spacing = 10
     pillsRow.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate(
+      pills.dropFirst().map { $0.heightAnchor.constraint(equalTo: pills[0].heightAnchor) }
+    )
 
     let buttonsRow = NSStackView()
     buttonsRow.orientation = .horizontal
