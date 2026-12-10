@@ -1303,6 +1303,149 @@ final class AppTests: XCTestCase {
     XCTAssertEqual(state, .visibleIdle)
   }
 
+  func testRepositoryEnforcesAppKitOnlySwiftOnlyAndDomainPurityRules() throws {
+    let repoRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    let fm = FileManager.default
+
+    let forbiddenImportRegex = try NSRegularExpression(
+      pattern: #"^\s*import\s+(SwiftUI|Charts|AVKit)\b"#,
+      options: [.anchorsMatchLines]
+    )
+    let forbiddenSymbolRegex = try NSRegularExpression(
+      pattern: #"\b(NSHostingView|NSHostingController)\b"#
+    )
+    let obsoleteCaptureRegex = try NSRegularExpression(
+      pattern: #"\b(CGWindowListCreateImage|CGDisplayCreateImage|CGDisplayCreateImageForRect)\b"#
+    )
+    let importLineRegex = try NSRegularExpression(
+      pattern: #"^\s*import\s+([A-Za-z0-9_]+)"#,
+      options: [.anchorsMatchLines]
+    )
+    let allowedDomainImports: Set<String> = ["Foundation", "CoreGraphics"]
+
+    var swiftFileNames: [String] = []
+    for folder in ["Sources", "Tests"] {
+      let baseURL = repoRoot.appendingPathComponent(folder)
+      guard let enumerator = fm.enumerator(
+        at: baseURL,
+        includingPropertiesForKeys: [.isRegularFileKey],
+        options: [.skipsHiddenFiles]
+      ) else {
+        XCTFail("Failed to enumerate \(folder)")
+        return
+      }
+      for case let fileURL as URL in enumerator {
+        let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey])
+        guard values.isRegularFile == true else { continue }
+        let relativePath = fileURL.path.replacingOccurrences(of: repoRoot.path + "/", with: "")
+        XCTAssertEqual(
+          fileURL.pathExtension,
+          "swift",
+          "Only Swift files are permitted in \(folder)/: \(relativePath)"
+        )
+        swiftFileNames.append(fileURL.lastPathComponent)
+
+        let text = try String(contentsOf: fileURL, encoding: .utf8)
+        let fullRange = NSRange(text.startIndex..., in: text)
+        XCTAssertNil(
+          forbiddenImportRegex.firstMatch(in: text, range: fullRange),
+          "Forbidden UI/media framework import in \(relativePath)"
+        )
+
+        if relativePath != "Tests/VivyShotTests.swift" {
+          XCTAssertNil(
+            forbiddenSymbolRegex.firstMatch(in: text, range: fullRange),
+            "Forbidden SwiftUI hosting bridge in \(relativePath)"
+          )
+          XCTAssertNil(
+            obsoleteCaptureRegex.firstMatch(in: text, range: fullRange),
+            "Obsolete CoreGraphics capture API in \(relativePath)"
+          )
+        }
+
+        if relativePath.hasPrefix("Sources/App/Features/"),
+           relativePath.contains("/Domain/") {
+          let matches = importLineRegex.matches(in: text, range: fullRange)
+          for match in matches {
+            guard let moduleRange = Range(match.range(at: 1), in: text) else { continue }
+            let module = String(text[moduleRange])
+            XCTAssertTrue(
+              allowedDomainImports.contains(module),
+              "Domain file \(relativePath) must not import \(module)"
+            )
+          }
+        }
+      }
+    }
+
+    let pbxproj = try String(
+      contentsOf: repoRoot.appendingPathComponent("VivyShot.xcodeproj/project.pbxproj"),
+      encoding: .utf8
+    )
+    for fileName in swiftFileNames {
+      XCTAssertTrue(
+        pbxproj.contains(fileName),
+        "Swift file \(fileName) is missing from VivyShot.xcodeproj/project.pbxproj"
+      )
+    }
+  }
+
+  func testPaidFeatureCatalogAndStoreKitOneTimePurchasesStayConsistent() throws {
+    let repoRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+
+    let freeEntitlement = StoreEntitlement.free
+    let lifetimeEntitlement = StoreEntitlement.resolve(productIDs: [StoreProducts.lifetime])
+    let supporterEntitlement = StoreEntitlement.resolve(productIDs: [StoreProducts.supporter])
+    for feature in PaidFeature.allCases {
+      XCTAssertFalse(freeEntitlement.canUse(feature), "Free entitlement must gate \(feature)")
+      XCTAssertTrue(lifetimeEntitlement.canUse(feature), "Lifetime must unlock \(feature)")
+      XCTAssertTrue(supporterEntitlement.canUse(feature), "Supporter must unlock \(feature)")
+    }
+
+    let storekitData = try Data(contentsOf: repoRoot.appendingPathComponent("Resources/VivyShot.storekit"))
+    let json = try XCTUnwrap(JSONSerialization.jsonObject(with: storekitData) as? [String: Any])
+    let subscriptions = json["subscriptionGroups"] as? [Any] ?? []
+    let nonRenewing = json["nonRenewingSubscriptions"] as? [Any] ?? []
+    XCTAssertTrue(subscriptions.isEmpty, "StoreKit config must not define subscriptions")
+    XCTAssertTrue(nonRenewing.isEmpty, "StoreKit config must not define non-renewing subscriptions")
+
+    let products = try XCTUnwrap(json["products"] as? [[String: Any]])
+    let productIDs = Set(products.compactMap { $0["productID"] as? String })
+    XCTAssertEqual(productIDs, Set(StoreProducts.allProductIDs))
+    for product in products {
+      XCTAssertEqual(product["type"] as? String, "NonConsumable")
+    }
+  }
+
+  func testAllLocalizationStringsFilesParseCleanly() throws {
+    let repoRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    let resourcesURL = repoRoot.appendingPathComponent("Resources")
+    let entries = try FileManager.default.contentsOfDirectory(
+      at: resourcesURL,
+      includingPropertiesForKeys: nil
+    )
+    let lprojDirs = entries.filter { $0.pathExtension == "lproj" }
+    XCTAssertFalse(lprojDirs.isEmpty)
+
+    for dir in lprojDirs {
+      let stringsURL = dir.appendingPathComponent("Localizable.strings")
+      let data = try Data(contentsOf: stringsURL)
+      let plist = try PropertyListSerialization.propertyList(
+        from: data,
+        options: [],
+        format: nil
+      )
+      let dict = try XCTUnwrap(plist as? [String: String], "Invalid strings file at \(stringsURL.path)")
+      XCTAssertFalse(dict.isEmpty, "Empty strings file at \(stringsURL.path)")
+    }
+  }
+
   private func isDarkPixel(in image: CGImage, x: Int, y: Int) throws -> Bool {
     let pixel = try rgbPixel(in: image, x: x, y: y)
     return pixel.red < 64 && pixel.green < 64 && pixel.blue < 64
