@@ -4,27 +4,74 @@ import Foundation
 /// Loads dashboard data and owns transient statistics UI state.
 @MainActor
 final class StatisticsViewModel: ObservableObject {
-  @Published private(set) var dashboardData: StatisticsDashboard = .empty
-  @Published private(set) var isLoading = false
-  @Published private(set) var hasLoaded = false
-  @Published private(set) var loadError: String?
+  enum LoadState: Equatable {
+    case idle
+    case loadingInitial
+    case loaded(StatisticsDashboard)
+    case failed(message: String, fallback: StatisticsDashboard)
+  }
+
+  private(set) var loadState: LoadState = .idle
+
+  var dashboardData: StatisticsDashboard {
+    switch loadState {
+    case .idle, .loadingInitial:
+      return .empty
+    case .loaded(let dashboard):
+      return dashboard
+    case .failed(_, let fallback):
+      return fallback
+    }
+  }
+
+  var isLoading: Bool {
+    loadState == .loadingInitial
+  }
+
+  var hasLoaded: Bool {
+    switch loadState {
+    case .loaded, .failed:
+      return true
+    case .idle, .loadingInitial:
+      return false
+    }
+  }
+
+  var loadError: String? {
+    if case .failed(let message, _) = loadState {
+      return message
+    }
+    return nil
+  }
+
 #if DEBUG
-  @Published var debugPreviewEnabled = false
+  var debugPreviewEnabled = false {
+    didSet {
+      guard oldValue != debugPreviewEnabled else { return }
+      objectWillChange.send()
+    }
+  }
 #endif
 
   func refresh(statisticsStore: StatisticsStore) async {
-    isLoading = true
-    defer {
-      isLoading = false
-      hasLoaded = true
+    if loadState == .idle {
+      transition(to: .loadingInitial)
     }
 
-    guard let dashboardData = await statisticsStore.dashboardData() else {
-      loadError = "Statistics are temporarily unavailable."
+    let nextState: LoadState
+    if let dashboard = await statisticsStore.dashboardData() {
+      nextState = .loaded(dashboard)
+    } else {
+      nextState = .failed(message: "Statistics are temporarily unavailable.", fallback: dashboardData)
+    }
+    transition(to: nextState)
+  }
+
+  private func transition(to nextState: LoadState) {
+    guard loadState != nextState else {
       return
     }
-
-    self.dashboardData = dashboardData
-    loadError = nil
+    loadState = nextState
+    objectWillChange.send()
   }
 }

@@ -23,6 +23,11 @@ final class CaptureShaderTransitionView: NSView {
     }
   }
 
+  private static let sharedCIContext = CIContext(options: [
+    .cacheIntermediates: false,
+    .useSoftwareRenderer: false,
+  ])
+
   private let snapshot: CGImage
   private let baseImage: CIImage
   private let glassNoiseTexture: CIImage
@@ -31,10 +36,6 @@ final class CaptureShaderTransitionView: NSView {
   private let entering: Bool
   private let duration: TimeInterval
   private let intensity: CGFloat
-  private let ciContext = CIContext(options: [
-    .cacheIntermediates: false,
-    .useSoftwareRenderer: false,
-  ])
   private var startTime: CFTimeInterval = 0
   private var frameTimer: Timer?
   private var onFinish: (() -> Void)?
@@ -93,6 +94,7 @@ final class CaptureShaderTransitionView: NSView {
   private func stopDisplayLink() {
     frameTimer?.invalidate()
     frameTimer = nil
+    layer?.contents = nil
   }
 
   private func tick(currentTime: CFTimeInterval) {
@@ -102,6 +104,7 @@ final class CaptureShaderTransitionView: NSView {
 
     if progress >= 1 {
       stopDisplayLink()
+      layer?.contents = nil
       onFinish?()
       onFinish = nil
       removeFromSuperview()
@@ -114,7 +117,7 @@ final class CaptureShaderTransitionView: NSView {
     let waveProgress = entering ? easedProgress : 1 - pow(1 - easedProgress, 1.25)
     let distorted = makeDistortedImage(waveProgress: waveProgress).cropped(to: baseImage.extent)
 
-    if let output = ciContext.createCGImage(distorted, from: baseImage.extent) {
+    if let output = Self.sharedCIContext.createCGImage(distorted, from: baseImage.extent) {
       layer?.contents = output
     } else {
       layer?.contents = snapshot

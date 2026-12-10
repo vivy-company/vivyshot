@@ -6,20 +6,27 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
   private let settings: AppSettings
   private let localizer: AppLocalizer
   private let welcomeStateStore: WelcomeStateStore
+  private let onClose: (() -> Void)?
   private var dockPresenceReason: AppDockPresenceReason {
     .welcome(ObjectIdentifier(self))
   }
 
-  init(settings: AppSettings, localizer: AppLocalizer, welcomeStateStore: WelcomeStateStore) {
+  init(
+    settings: AppSettings,
+    localizer: AppLocalizer,
+    welcomeStateStore: WelcomeStateStore,
+    onClose: (() -> Void)? = nil
+  ) {
     self.settings = settings
     self.localizer = localizer
     self.welcomeStateStore = welcomeStateStore
+    self.onClose = onClose
     let contentSize = Self.contentSize(needsScreenRecordingPermission: !ScreenRecordingPermission.isGranted)
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: contentSize.width, height: contentSize.height),
       styleMask: [.titled, .closable, .fullSizeContentView],
       backing: .buffered,
-      defer: false
+      defer: true
     )
     window.title = String(localized: "Welcome to VivyShot", bundle: localizer.bundle)
     window.titleVisibility = .hidden
@@ -76,6 +83,9 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     welcomeStateStore.markSeen()
+    window?.contentViewController = nil
+    AppDockPresence.release(dockPresenceReason)
+    onClose?()
   }
 
   private func completeWelcome() {

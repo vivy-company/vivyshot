@@ -4,7 +4,10 @@ import AppKit
 final class StatisticsWindowController: NSWindowController, NSWindowDelegate {
   private let localizer: AppLocalizer
   private let storeManager: StoreManager
-  private let statisticsViewController: StatisticsViewController
+  private let statisticsStore: StatisticsStore
+  private let presentPaywall: () -> Void
+  private let onClose: (() -> Void)?
+  private var statisticsViewController: StatisticsViewController?
   private var dockPresenceReason: AppDockPresenceReason {
     .statistics(ObjectIdentifier(self))
   }
@@ -13,15 +16,19 @@ final class StatisticsWindowController: NSWindowController, NSWindowDelegate {
     localizer: AppLocalizer,
     storeManager: StoreManager,
     statisticsStore: StatisticsStore,
-    presentPaywall: @escaping () -> Void
+    presentPaywall: @escaping () -> Void,
+    onClose: (() -> Void)? = nil
   ) {
     self.localizer = localizer
     self.storeManager = storeManager
+    self.statisticsStore = statisticsStore
+    self.presentPaywall = presentPaywall
+    self.onClose = onClose
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 780, height: 680),
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
       backing: .buffered,
-      defer: false
+      defer: true
     )
     window.titleVisibility = .visible
     window.toolbarStyle = .unified
@@ -37,16 +44,6 @@ final class StatisticsWindowController: NSWindowController, NSWindowDelegate {
     toolbar.displayMode = .iconOnly
     window.toolbar = toolbar
 
-    let viewController = StatisticsViewController(
-      presentation: .window,
-      storeManager: storeManager,
-      statisticsStore: statisticsStore,
-      localizer: localizer,
-      onUpgrade: presentPaywall
-    )
-    self.statisticsViewController = viewController
-    window.contentViewController = viewController
-
     super.init(window: window)
     window.delegate = self
   }
@@ -57,17 +54,35 @@ final class StatisticsWindowController: NSWindowController, NSWindowDelegate {
   func show() {
     guard let window else { return }
     AppDockPresence.track(dockPresenceReason, window: window)
+    if statisticsViewController == nil {
+      let viewController = StatisticsViewController(
+        presentation: .window,
+        storeManager: storeManager,
+        statisticsStore: statisticsStore,
+        localizer: localizer,
+        onUpgrade: presentPaywall
+      )
+      statisticsViewController = viewController
+      window.contentViewController = viewController
+    }
+    let wasVisible = window.isVisible
     window.title = String(localized: "Statistics", bundle: localizer.bundle)
     window.subtitle = Self.windowSubtitle(storeManager: storeManager, localizer: localizer)
     window.toolbarStyle = .unified
-    statisticsViewController.refreshData()
-    window.center()
+    if wasVisible {
+      statisticsViewController?.refreshData()
+    } else {
+      window.center()
+    }
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
 
   func windowWillClose(_ notification: Notification) {
+    window?.contentViewController = nil
+    statisticsViewController = nil
     AppDockPresence.release(dockPresenceReason)
+    onClose?()
   }
 
   private static func windowSubtitle(storeManager: StoreManager?, localizer: AppLocalizer) -> String {

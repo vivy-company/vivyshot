@@ -11,6 +11,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
   private let launchAtLoginController: LaunchAtLoginController
   private let presentPaywall: () -> Void
   private let previewActions: SettingsPreviewActions
+  private let initialSelectedTabIndex: Int
+  private let onClose: ((Int) -> Void)?
 
   private let tabViewController = SettingsTabViewController()
   private var videoTabController: SettingsVideoTabViewController?
@@ -32,22 +34,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     storeManager: StoreManager,
     statisticsStore: StatisticsStore,
     launchAtLoginController: LaunchAtLoginController,
+    initialSelectedTabIndex: Int = 0,
     presentPaywall: @escaping () -> Void,
-    previewActions: SettingsPreviewActions
+    previewActions: SettingsPreviewActions,
+    onClose: ((Int) -> Void)? = nil
   ) {
     self.settings = settings
     self.localizer = localizer
     self.storeManager = storeManager
     self.statisticsStore = statisticsStore
     self.launchAtLoginController = launchAtLoginController
+    self.initialSelectedTabIndex = initialSelectedTabIndex
     self.presentPaywall = presentPaywall
     self.previewActions = previewActions
+    self.onClose = onClose
 
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 600, height: 640),
       styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered,
-      defer: false
+      defer: true
     )
     window.title = localizer.string("Settings")
     window.toolbarStyle = .preference
@@ -83,9 +89,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
   }
 
   func windowWillClose(_ notification: Notification) {
+    let selectedIndex = tabViewController.selectedTabViewItemIndex
     videoTabController?.closeAllOverlayPreviews()
     previewActions.closeAllRecordingOverlayPreviews()
+    languageCancellable?.cancel()
+    languageCancellable = nil
+    reviewerModeSheetController = nil
+    videoTabController = nil
+    tabDefinitions.removeAll()
+    window?.contentViewController = nil
     AppDockPresence.release(.settings)
+    onClose?(selectedIndex)
   }
 
   private func configureTabs() {
@@ -155,7 +169,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
       tabViewController.addTabViewItem(item)
     }
 
-    tabViewController.selectedTabViewItemIndex = 0
+    tabViewController.selectedTabViewItemIndex = tabDefinitions.indices.contains(initialSelectedTabIndex)
+      ? initialSelectedTabIndex
+      : 0
     updateTabLabels()
   }
 

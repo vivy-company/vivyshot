@@ -101,6 +101,10 @@ final class FloatingGlassContainerView: NSView {
     contentView.wantsLayer = true
     contentView.layer?.backgroundColor = NSColor.clear.cgColor
     contentView.layer?.masksToBounds = false
+    let initialContentSize = contentView.fittingSize
+    if initialContentSize.width > 0, initialContentSize.height > 0 {
+      contentView.frame = CGRect(origin: .zero, size: initialContentSize)
+    }
     addSubview(contentView)
   }
 
@@ -147,7 +151,10 @@ final class FloatingGlassContainerView: NSView {
       }
     }
 
-    contentView.frame = bounds.insetBy(dx: horizontalPadding, dy: verticalPadding)
+    let insetBounds = bounds.insetBy(dx: horizontalPadding, dy: verticalPadding)
+    if insetBounds.width > 0, insetBounds.height > 0 {
+      contentView.frame = insetBounds
+    }
   }
 
   override func viewDidChangeEffectiveAppearance() {

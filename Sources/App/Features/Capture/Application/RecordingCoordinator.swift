@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import AVKit
 import CoreGraphics
 import CoreMedia
 import ImageIO

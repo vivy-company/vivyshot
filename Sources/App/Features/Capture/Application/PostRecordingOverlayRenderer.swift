@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import CoreText
 
 extension PostRecordingCompositor {
   static func drawWebcamOverlay(
@@ -110,17 +111,20 @@ extension PostRecordingCompositor {
       .foregroundColor: NSColor.white
     ]
     let attributed = NSAttributedString(string: text, attributes: attributes)
-    let textSize = attributed.size()
-    let graphicsContext = NSGraphicsContext(cgContext: context, flipped: false)
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = graphicsContext
-    attributed.draw(
-      at: CGPoint(
-        x: rect.midX - textSize.width * 0.5,
-        y: rect.midY - textSize.height * 0.5
-      )
+    let line = CTLineCreateWithAttributedString(attributed)
+    var ascent: CGFloat = 0
+    var descent: CGFloat = 0
+    var leading: CGFloat = 0
+    let textWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+    let textHeight = ascent + descent
+    context.saveGState()
+    context.textMatrix = .identity
+    context.textPosition = CGPoint(
+      x: rect.midX - textWidth * 0.5,
+      y: rect.midY - textHeight * 0.5 + descent
     )
-    NSGraphicsContext.restoreGraphicsState()
+    CTLineDraw(line, context)
+    context.restoreGState()
     context.restoreGState()
   }
 

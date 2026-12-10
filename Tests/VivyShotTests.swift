@@ -1157,6 +1157,152 @@ final class AppTests: XCTestCase {
     return context.makeImage()
   }
 
+  @MainActor
+  func testStatisticsViewModelCoalescesObjectWillChangeOnRefresh() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("vivyshot-vm-coalesce-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = StatisticsStore(databaseURL: tempDir.appendingPathComponent("history.sqlite"))
+    await store.recordScreenshotCaptured(captureID: "cap-1", occurredAt: Date(), bytesProduced: 4096)
+
+    let viewModel = StatisticsViewModel()
+    var emitCount = 0
+    let cancellable = viewModel.objectWillChange.sink {
+      emitCount += 1
+    }
+    defer { cancellable.cancel() }
+
+    await viewModel.refresh(statisticsStore: store)
+    XCTAssertEqual(emitCount, 2, "Initial load should emit only loading + loaded transitions")
+    XCTAssertEqual(viewModel.dashboardData.summary.totalScreenshotsCaptured, 1)
+
+    emitCount = 0
+    await viewModel.refresh(statisticsStore: store)
+    XCTAssertEqual(emitCount, 0, "Refreshing unchanged statistics should not emit redundant UI rebuilds")
+  }
+
+  @MainActor
+  func testWindowControllersReleaseContentViewControllerOnClose() {
+    let localizer = AppLocalizer.shared
+    let storeManager = StoreManager(localizer: localizer, automaticallyStartsStoreKit: false)
+    let statisticsStore = StatisticsStore()
+
+    var statsClosed = false
+    let statsController = StatisticsWindowController(
+      localizer: localizer,
+      storeManager: storeManager,
+      statisticsStore: statisticsStore,
+      presentPaywall: {},
+      onClose: { statsClosed = true }
+    )
+    XCTAssertNil(statsController.window?.contentViewController, "Statistics VC should not be loaded before show()")
+    statsController.show()
+    XCTAssertNotNil(statsController.window?.contentViewController)
+    statsController.close()
+    XCTAssertTrue(statsClosed)
+    XCTAssertNil(statsController.window?.contentViewController, "Statistics VC should be released on window close")
+
+    var paywallClosed = false
+    let paywallController = PaywallWindowController(
+      localizer: localizer,
+      storeManager: storeManager,
+      onClose: { paywallClosed = true }
+    )
+    XCTAssertNil(paywallController.window?.contentViewController, "Paywall VC should not be loaded before show()")
+    paywallController.show()
+    XCTAssertNotNil(paywallController.window?.contentViewController)
+    paywallController.close()
+    XCTAssertTrue(paywallClosed)
+    XCTAssertNil(paywallController.window?.contentViewController, "Paywall VC should be released on window close")
+  }
+
+  func testAnnotationSessionIncrementalRenderMatchesUndoRedo() throws {
+    let image = try XCTUnwrap(makePrivacyEffectTestImage(width: 24, height: 24))
+    let session = try XCTUnwrap(AnnotationSession(image: image))
+
+    let afterPixelate = try XCTUnwrap(session.addPixelate(imageRect: CGRect(x: 0, y: 0, width: 12, height: 12)))
+    let afterBlur = try XCTUnwrap(session.addBlur(imageRect: CGRect(x: 12, y: 0, width: 12, height: 12)))
+
+    let undoneBlur = try XCTUnwrap(session.undo())
+    XCTAssertEqual(try rgbPixel(in: undoneBlur, x: 3, y: 8), try rgbPixel(in: afterPixelate, x: 3, y: 8))
+
+    let undoneAll = try XCTUnwrap(session.undo())
+    XCTAssertEqual(try rgbPixel(in: undoneAll, x: 3, y: 8), try rgbPixel(in: image, x: 3, y: 8))
+
+    _ = try XCTUnwrap(session.redo())
+    let redoneAll = try XCTUnwrap(session.redo())
+    XCTAssertEqual(try rgbPixel(in: redoneAll, x: 18, y: 6), try rgbPixel(in: afterBlur, x: 18, y: 6))
+  }
+
+  @MainActor
+  func testRegionSelectionViewForwardsNeedsDisplayToSelectionChromeOverlay() throws {
+    let image = try XCTUnwrap(makePrivacyEffectTestImage(width: 24, height: 24))
+    let localizer = AppLocalizer.shared
+    let settings = AppSettings()
+    let storeManager = StoreManager(localizer: localizer, automaticallyStartsStoreKit: false)
+    let statisticsStore = StatisticsStore()
+    let window = NSWindow(
+      contentRect: CGRect(x: 0, y: 0, width: 400, height: 300),
+      styleMask: [.borderless],
+      backing: .buffered,
+      defer: false
+    )
+    window.isReleasedWhenClosed = false
+    let view = RegionSelectionView(
+      frame: CGRect(x: 0, y: 0, width: 400, height: 300),
+      frozenImage: image,
+      settings: settings,
+      storeManager: storeManager,
+      statisticsStore: statisticsStore,
+      toastPresenter: TransientToastPresenter()
+    )
+    window.contentView = view
+    view.layoutSubtreeIfNeeded()
+    view.displayIfNeeded()
+
+    view.selectionChromeOverlayView.needsDisplay = false
+    view.beginManualSelection(at: CGPoint(x: 20, y: 20))
+    XCTAssertTrue(
+      view.selectionChromeOverlayView.needsDisplay || (view.selectionChromeOverlayView.layer?.needsDisplay() ?? false)
+    )
+
+    view.displayIfNeeded()
+    view.selectionChromeOverlayView.needsDisplay = false
+    view.updateManualSelection(to: CGPoint(x: 160, y: 120))
+    XCTAssertTrue(
+      view.selectionChromeOverlayView.needsDisplay || (view.selectionChromeOverlayView.layer?.needsDisplay() ?? false)
+    )
+    window.contentView = nil
+    window.close()
+  }
+
+  func testTabRebuildStateMachineTransitions() {
+    var state: TabRebuildState = .hiddenClean
+    XCTAssertFalse(state.markDirty())
+    XCTAssertEqual(state, .hiddenDirty)
+    XCTAssertFalse(state.consumeScheduledRebuild())
+
+    XCTAssertTrue(state.handleWillAppear())
+    XCTAssertEqual(state, .visibleIdle)
+
+    XCTAssertTrue(state.markDirty())
+    XCTAssertEqual(state, .visibleRebuildScheduled)
+    XCTAssertFalse(state.markDirty(), "Coalesced dirty mark while rebuild is already scheduled")
+
+    state.handleWillDisappear()
+    XCTAssertEqual(state, .hiddenDirty)
+    XCTAssertFalse(state.consumeScheduledRebuild(), "Scheduled rebuild must not execute after disappearing")
+
+    XCTAssertTrue(state.handleWillAppear())
+    XCTAssertEqual(state, .visibleIdle)
+
+    XCTAssertTrue(state.markDirty())
+    XCTAssertTrue(state.consumeScheduledRebuild())
+    XCTAssertEqual(state, .visibleIdle)
+  }
+
   private func isDarkPixel(in image: CGImage, x: Int, y: Int) throws -> Bool {
     let pixel = try rgbPixel(in: image, x: x, y: y)
     return pixel.red < 64 && pixel.green < 64 && pixel.blue < 64

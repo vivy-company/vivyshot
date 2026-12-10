@@ -185,6 +185,8 @@ final class StatisticsSQLiteLedger: @unchecked Sendable {
 
   private func configureDatabase(_ db: OpaquePointer) throws {
     try execute("PRAGMA journal_mode=WAL;", db: db)
+    try execute("PRAGMA journal_size_limit=1048576;", db: db)
+    try execute("PRAGMA wal_autocheckpoint=100;", db: db)
     try execute("PRAGMA foreign_keys=ON;", db: db)
     try execute("PRAGMA busy_timeout=3000;", db: db)
   }

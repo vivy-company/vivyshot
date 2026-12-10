@@ -1,6 +1,61 @@
 import AppKit
 import Combine
 
+/// Explicit visibility/invalidation state machine for tabs that defer rebuilds while hidden.
+enum TabRebuildState: Equatable {
+  case hiddenClean
+  case hiddenDirty
+  case visibleIdle
+  case visibleRebuildScheduled
+
+  mutating func handleWillAppear() -> Bool {
+    switch self {
+    case .hiddenDirty:
+      self = .visibleIdle
+      return true
+    case .hiddenClean, .visibleIdle:
+      self = .visibleIdle
+      return false
+    case .visibleRebuildScheduled:
+      return false
+    }
+  }
+
+  mutating func handleWillDisappear() {
+    switch self {
+    case .visibleRebuildScheduled, .hiddenDirty:
+      self = .hiddenDirty
+    case .visibleIdle, .hiddenClean:
+      self = .hiddenClean
+    }
+  }
+
+  /// Returns `true` when the caller should schedule a coalesced async rebuild.
+  mutating func markDirty() -> Bool {
+    switch self {
+    case .hiddenClean, .hiddenDirty:
+      self = .hiddenDirty
+      return false
+    case .visibleIdle:
+      self = .visibleRebuildScheduled
+      return true
+    case .visibleRebuildScheduled:
+      return false
+    }
+  }
+
+  /// Returns `true` if the tab is still visible and should perform the scheduled rebuild now.
+  mutating func consumeScheduledRebuild() -> Bool {
+    switch self {
+    case .visibleRebuildScheduled:
+      self = .visibleIdle
+      return true
+    case .hiddenClean, .hiddenDirty, .visibleIdle:
+      return false
+    }
+  }
+}
+
 /// Base view controller for scrollable grouped-section AppKit settings tabs.
 @MainActor
 class SettingsFormTabViewController: NSViewController {
@@ -9,6 +64,7 @@ class SettingsFormTabViewController: NSViewController {
   let contentStack = NSStackView()
   var cancellables: Set<AnyCancellable> = []
   private var suppressRebuildDepth = 0
+  private var rebuildState: TabRebuildState = .hiddenClean
 
   init(settings: AppSettings, localizer: AppLocalizer) {
     self.settings = settings
@@ -47,21 +103,45 @@ class SettingsFormTabViewController: NSViewController {
     observeCommonChanges()
   }
 
+  override func viewWillAppear() {
+    super.viewWillAppear()
+    if rebuildState.handleWillAppear() {
+      rebuildSections()
+    }
+  }
+
+  override func viewWillDisappear() {
+    super.viewWillDisappear()
+    rebuildState.handleWillDisappear()
+  }
+
   func observeCommonChanges() {
     settings.objectWillChange
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
         guard let self, self.suppressRebuildDepth == 0 else { return }
-        self.rebuildSections()
+        self.requestRebuild()
       }
       .store(in: &cancellables)
 
     localizer.$language
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
-        self?.rebuildSections()
+        self?.requestRebuild()
       }
       .store(in: &cancellables)
+  }
+
+  private func requestRebuild() {
+    guard rebuildState.markDirty() else {
+      return
+    }
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.rebuildState.consumeScheduledRebuild() else {
+        return
+      }
+      self.rebuildSections()
+    }
   }
 
   func performInPlaceMutation(_ mutation: () -> Void) {

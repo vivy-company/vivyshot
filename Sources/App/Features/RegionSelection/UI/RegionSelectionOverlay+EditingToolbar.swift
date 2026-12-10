@@ -171,17 +171,14 @@ extension RegionSelectionView {
   }
 
   func refreshGlassHosts(redrawBackdrop: Bool = false) {
-    for host in glassHostsForRefresh() {
+    for host in glassHostsForRefresh() where !host.isHidden {
       host.needsLayout = true
       host.layoutSubtreeIfNeeded()
       host.needsDisplay = true
       host.layer?.setNeedsDisplay()
-      if let superview = host.superview {
-        superview.setNeedsDisplay(host.frame.insetBy(dx: -2, dy: -2))
-      }
     }
     if redrawBackdrop {
-      window?.contentView?.needsDisplay = true
+      selectionChromeOverlayView.needsDisplay = true
     }
   }
 

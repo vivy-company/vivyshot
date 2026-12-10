@@ -4,6 +4,7 @@ import AppKit
 final class PaywallWindowController: NSWindowController, NSWindowDelegate {
   private let localizer: AppLocalizer
   private let storeManager: StoreManager
+  private let onClose: (() -> Void)?
   private var dockPresenceReason: AppDockPresenceReason {
     .paywall(ObjectIdentifier(self))
   }
@@ -13,16 +14,17 @@ final class PaywallWindowController: NSWindowController, NSWindowDelegate {
     let subtitle: String
   }
 
-  init(localizer: AppLocalizer, storeManager: StoreManager) {
+  init(localizer: AppLocalizer, storeManager: StoreManager, onClose: (() -> Void)? = nil) {
     self.localizer = localizer
     self.storeManager = storeManager
+    self.onClose = onClose
     let copy = Self.toolbarCopy(storeManager: storeManager, localizer: localizer)
     let contentSize = Self.contentSize(storeManager: storeManager)
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: contentSize.width, height: contentSize.height),
       styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
       backing: .buffered,
-      defer: false
+      defer: true
     )
     window.title = copy.title
     window.subtitle = copy.subtitle
@@ -33,13 +35,6 @@ final class PaywallWindowController: NSWindowController, NSWindowDelegate {
     window.center()
     window.setContentSize(contentSize)
     window.contentMinSize = Self.minimumContentSize(storeManager: storeManager)
-    window.contentViewController = PaywallViewController(
-      storeManager: storeManager,
-      localizer: localizer,
-      dismissPaywall: { [weak window] in
-        window?.close()
-      }
-    )
 
     super.init(window: window)
     window.toolbar = makeToolbar()
@@ -114,7 +109,9 @@ final class PaywallWindowController: NSWindowController, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     guard let window else { return }
+    window.contentViewController = nil
     window.orderOut(nil)
     AppDockPresence.release(dockPresenceReason)
+    onClose?()
   }
 }
