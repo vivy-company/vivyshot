@@ -69,8 +69,8 @@ open VivyShot.xcodeproj
 ## Test And CI Commands
 
 ```bash
-xcodebuild -project VivyShot.xcodeproj -scheme VivyShot -configuration Debug -destination 'platform=macOS' build
-plutil -lint Resources/*.lproj/Localizable.strings
+./scripts/lint-repo-rules.sh
+xcodebuild -project VivyShot.xcodeproj -scheme VivyShot -configuration Debug -destination 'platform=macOS' test CODE_SIGNING_ALLOWED=NO
 ```
 
 ## Repository Layout
@@ -80,9 +80,9 @@ Sources/        # AppKit macOS app sources
 Resources/      # App assets, localizations, privacy, and StoreKit config
 Config/         # Info.plist and entitlements
 Tests/          # Unit tests
-docs/           # Specs and engineering notes
+docs/           # Branding assets
 web/            # VivyShot website
-scripts/        # Development and release scripts
+scripts/        # Development, lint, and release scripts
 ```
 
 ## Contributing

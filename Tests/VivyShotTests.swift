@@ -1305,6 +1305,7 @@ final class AppTests: XCTestCase {
 
   func testRepositoryEnforcesAppKitOnlySwiftOnlyAndDomainPurityRules() throws {
     let repoRoot = URL(fileURLWithPath: #filePath)
+      .resolvingSymlinksInPath()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
     let fm = FileManager.default
@@ -1337,9 +1338,10 @@ final class AppTests: XCTestCase {
         return
       }
       for case let fileURL as URL in enumerator {
-        let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey])
+        let resolvedFileURL = fileURL.resolvingSymlinksInPath()
+        let values = try resolvedFileURL.resourceValues(forKeys: [.isRegularFileKey])
         guard values.isRegularFile == true else { continue }
-        let relativePath = fileURL.path.replacingOccurrences(of: repoRoot.path + "/", with: "")
+        let relativePath = resolvedFileURL.path.replacingOccurrences(of: repoRoot.path + "/", with: "")
         XCTAssertEqual(
           fileURL.pathExtension,
           "swift",
@@ -1394,6 +1396,7 @@ final class AppTests: XCTestCase {
 
   func testPaidFeatureCatalogAndStoreKitOneTimePurchasesStayConsistent() throws {
     let repoRoot = URL(fileURLWithPath: #filePath)
+      .resolvingSymlinksInPath()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
 
@@ -1423,6 +1426,7 @@ final class AppTests: XCTestCase {
 
   func testAllLocalizationStringsFilesParseCleanly() throws {
     let repoRoot = URL(fileURLWithPath: #filePath)
+      .resolvingSymlinksInPath()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
     let resourcesURL = repoRoot.appendingPathComponent("Resources")
@@ -1430,9 +1434,10 @@ final class AppTests: XCTestCase {
       at: resourcesURL,
       includingPropertiesForKeys: nil
     )
-    let lprojDirs = entries.filter { $0.pathExtension == "lproj" }
+    let lprojDirs = entries.filter { $0.pathExtension == "lproj" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     XCTAssertFalse(lprojDirs.isEmpty)
 
+    var keySetsByLocale: [String: Set<String>] = [:]
     for dir in lprojDirs {
       let stringsURL = dir.appendingPathComponent("Localizable.strings")
       let data = try Data(contentsOf: stringsURL)
@@ -1443,6 +1448,16 @@ final class AppTests: XCTestCase {
       )
       let dict = try XCTUnwrap(plist as? [String: String], "Invalid strings file at \(stringsURL.path)")
       XCTAssertFalse(dict.isEmpty, "Empty strings file at \(stringsURL.path)")
+      keySetsByLocale[dir.lastPathComponent] = Set(dict.keys)
+    }
+
+    let englishKeys = try XCTUnwrap(keySetsByLocale["en.lproj"])
+    for (locale, keys) in keySetsByLocale where locale != "en.lproj" {
+      XCTAssertEqual(
+        keys,
+        englishKeys,
+        "Localization key drift in \(locale): missing=\(englishKeys.subtracting(keys).sorted().prefix(5)), extra=\(keys.subtracting(englishKeys).sorted().prefix(5))"
+      )
     }
   }
 

@@ -14,6 +14,7 @@ xcodebuild \
   -project VivyShot.xcodeproj \
   -scheme VivyShot \
   -destination "$DESTINATION" \
+  SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
   test
 
 echo "Test gate passed."

@@ -129,20 +129,42 @@ check(
     f"[storekit] Product IDs mismatch: storekit={sorted(sk_products.keys())} vs StoreDomain.swift={sorted(code_product_ids)}",
 )
 
-# 6. Localization syntax check
+# 6. Localization syntax & cross-locale key parity check
 strings_files = sorted(glob.glob(os.path.join(root, "Resources", "*.lproj", "Localizable.strings")))
 check(len(strings_files) > 0, "[localization] No Localizable.strings files found")
-if sys.platform == "darwin":
-    for sf in strings_files:
+
+def parse_strings_keys(path):
+    if sys.platform == "darwin":
+        res = subprocess.run(["plutil", "-convert", "json", "-o", "-", path], capture_output=True, text=True)
+        if res.returncode != 0:
+            errors.append(f"[localization] plutil failed for {rel(path)}: {res.stdout.strip()} {res.stderr.strip()}")
+            return None
+        return set(json.loads(res.stdout).keys())
+    with open(path, "r", encoding="utf-8") as f:
+        content = f.read()
+    keys = set(re.findall(r'^\s*"((?:\\.|[^"\\])*)"\s*=\s*"(?:\\.|[^"\\])*"\s*;', content, re.MULTILINE))
+    if not keys:
+        errors.append(f"[localization] {rel(path)} contains no valid key-value entries")
+        return None
+    return keys
+
+en_path = os.path.join(root, "Resources", "en.lproj", "Localizable.strings")
+en_keys = parse_strings_keys(en_path) if os.path.isfile(en_path) else None
+check(en_keys is not None and len(en_keys) > 0, "[localization] Missing or invalid Resources/en.lproj/Localizable.strings")
+for sf in strings_files:
+    if sys.platform == "darwin":
         res = subprocess.run(["plutil", "-lint", sf], capture_output=True, text=True)
         if res.returncode != 0:
             errors.append(f"[localization] plutil -lint failed for {rel(sf)}: {res.stdout.strip()} {res.stderr.strip()}")
-else:
-    for sf in strings_files:
-        with open(sf, "r", encoding="utf-8") as f:
-            content = f.read()
-        if not re.search(r'"[^"]+"\s*=\s*"[^"]*";', content):
-            errors.append(f"[localization] {rel(sf)} contains no valid key-value entries")
+            continue
+    ks = parse_strings_keys(sf)
+    if ks is not None and en_keys is not None and sf != en_path:
+        missing = sorted(en_keys - ks)
+        extra = sorted(ks - en_keys)
+        if missing:
+            errors.append(f"[localization] {rel(sf)} missing {len(missing)} keys vs en.lproj (e.g. {missing[:3]})")
+        if extra:
+            errors.append(f"[localization] {rel(sf)} has {len(extra)} extra keys vs en.lproj (e.g. {extra[:3]})")
 
 if errors:
     print("VivyShot repo rule lint FAILED:", file=sys.stderr)
